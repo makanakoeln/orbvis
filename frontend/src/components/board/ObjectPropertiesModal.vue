@@ -566,6 +566,12 @@
                   "
                 />
               </div>
+              <div v-if="form.line_perfdata_label !== 'none'" class="field-row">
+                <CmkCheckbox
+                  v-model="form.line_label_hide_metric"
+                  :label="_t('Hide metric names')"
+                />
+              </div>
               <div class="field-row">
                 <CmkCheckbox
                   v-model="form.line_weather_color"
@@ -1306,6 +1312,7 @@ const form = reactive({
   line_color_border: null as string | null,
   line_width: null as number | null,
   line_perfdata_label: 'none' as LinePerfdataLabel,
+  line_label_hide_metric: false,
   line_weather_color: false,
   label: {
     show: true,
@@ -1439,6 +1446,7 @@ watch(
     form.line_color_border = obj.line_color_border ?? null
     form.line_width = obj.line_width ?? null
     form.line_perfdata_label = obj.line_perfdata_label ?? 'none'
+    form.line_label_hide_metric = obj.line_label_hide_metric ?? false
     form.line_weather_color = obj.line_weather_color ?? false
     form.label.show = obj.label?.show ?? true
     form.label.text = obj.label?.text ?? ''
@@ -1561,6 +1569,7 @@ async function save() {
       line_color_border: form.line_color_border || null,
       line_width: form.line_width,
       line_perfdata_label: form.line_perfdata_label,
+      line_label_hide_metric: form.line_label_hide_metric,
       line_weather_color: form.line_weather_color,
       url: form.url || null,
       url_target: form.url_target,

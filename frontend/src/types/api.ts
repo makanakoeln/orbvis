@@ -387,6 +387,7 @@ export interface BoardObject {
   line_style?: LineStyle | null
   line_width?: number | null
   line_perfdata_label?: LinePerfdataLabel | null
+  line_label_hide_metric?: boolean | null
   line_weather_color?: boolean | null
   weathermap_metric?: string | null
   weathermap_metric_out?: string | null
@@ -554,6 +555,8 @@ export interface PerfometerResult {
   label: string
   rows: PerfometerSegment[][]
   pcts: number[]
+  /** Per " / " part of label: value without the metric title. Older backends omit it. */
+  values?: string[]
 }
 
 // cmk-shared-typing UnitFormat plus the perfdata→registry scale factor —

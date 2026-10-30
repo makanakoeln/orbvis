@@ -653,6 +653,7 @@ const cmkPcts = computed<[number | null, number | null]>(() => {
 // back to client-side utilPercent which only works when perfdata has max set.
 function _fmtLabel(
   m: ReturnType<typeof getMetric>,
+  side: 0 | 1,
   cmkValue: string | null,
   cmkPct: number | null
 ): string {
@@ -661,13 +662,21 @@ function _fmtLabel(
   if (mode === 'none') return ''
   const pct = cmkPct ?? utilPercent(m)
   if (mode === 'percent') return `${pct.toFixed(0)}%`
-  const value = cmkValue ?? _fmtMetric(m)
+  // Without the metric title: the perfometer's bare value for this side, like
+  // NagVis line labels; the raw metric when the perfometer is unavailable.
+  const value = props.object.line_label_hide_metric
+    ? (cmkPerfData.value?.values?.[side] ?? _fmtMetric(m))
+    : (cmkValue ?? _fmtMetric(m))
   if (mode === 'both') return `${value} (${pct.toFixed(0)}%)`
   return value // 'bandwidth'
 }
 
-const wmLabelIn = computed(() => _fmtLabel(wmMetricIn.value, cmkSplit.value[0], cmkPcts.value[0]))
-const wmLabelOut = computed(() => _fmtLabel(wmMetricOut.value, cmkSplit.value[1], cmkPcts.value[1]))
+const wmLabelIn = computed(() =>
+  _fmtLabel(wmMetricIn.value, 0, cmkSplit.value[0], cmkPcts.value[0])
+)
+const wmLabelOut = computed(() =>
+  _fmtLabel(wmMetricOut.value, 1, cmkSplit.value[1], cmkPcts.value[1])
+)
 // Fallback: a single value below the midpoint when neither in/out has a real
 // metric to render but the mode is non-none — used as a state hint.
 const wmLabelSingle = computed(() => {

@@ -4,6 +4,12 @@ All notable changes to OrbVis are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Line labels without metric names**: lines with a perfdata label get a *Hide metric names* option that drops the Checkmk metric title and shows just the value, like NagVis line labels (`Input bandwidth 93.87 kbit/s` → `93.87 kbit/s`). Off by default. The perfometer endpoint now also returns the bare `values` next to `label`
+
 ## [0.7.0] - 2026-12-02
 
 Feature release on top of 0.6.0: Checkmk labels and object captions in
