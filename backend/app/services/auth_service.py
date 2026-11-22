@@ -12,12 +12,14 @@ import pathlib
 import re
 import secrets
 import sqlite3
+import time
 from typing import Any
 
 import bcrypt as _bcrypt
 
 from app.core import _jwt
 from app.core.config import settings
+from app.core.database import _connect
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -107,6 +109,16 @@ def _fetch_user(conn: sqlite3.Connection, where: str, params: tuple[Any, ...]) -
     user = _row_to_user(row)
     user.roles = _load_roles_for_user(conn, user.user_id)
     return user
+
+
+def find_active_user(user_id: int) -> User | None:
+    """The active user *user_id*, read on a connection of its own (outside a request)."""
+    conn = _connect()
+    try:
+        user = _fetch_user(conn, "user_id = ?", (user_id,))
+    finally:
+        conn.close()
+    return user if user is not None and user.is_active else None
 
 
 def list_users_sync(conn: sqlite3.Connection) -> list[User]:
@@ -206,13 +218,7 @@ def _verify_checkmk_cookie_hmac(cookie_value: str) -> tuple[pathlib.Path, str, s
             return None
         secret = secret_path.read_bytes()
 
-        serial_path = root / "var" / "check_mk" / "web" / username / "serial.mk"
-        serial = 0
-        if serial_path.is_file():
-            try:
-                serial = int(serial_path.read_text().strip())
-            except ValueError:
-                logger.warning("SSO: could not parse serial from %s", serial_path)
+        serial = _read_serial(root, username)
 
         msg_25 = f"{username}:{session_id}:{serial}".encode()
         msg_24 = f"{username}{session_id}{serial}".encode()
@@ -229,8 +235,20 @@ def _verify_checkmk_cookie_hmac(cookie_value: str) -> tuple[pathlib.Path, str, s
         return None
 
 
-def validate_checkmk_cookie(cookie_value: str) -> str | None:
-    """Validate a Checkmk auth cookie and return the username, or None if invalid.
+def _read_serial(root: pathlib.Path, username: str) -> int:
+    """The serial Checkmk raises to end every session of a user (password change)."""
+    serial_path = root / "var" / "check_mk" / "web" / username / "serial.mk"
+    if not serial_path.is_file():
+        return 0
+    try:
+        return int(serial_path.read_text().strip())
+    except (OSError, ValueError):
+        logger.warning("SSO: could not parse serial from %s", serial_path)
+        return -1
+
+
+def validate_checkmk_session(cookie_value: str) -> tuple[str, str] | None:
+    """Validate a Checkmk auth cookie and return its user and session id.
 
     The HMAC alone is *not* enough: Checkmk sets the cookie immediately after
     the password step, before WebAuthn/TOTP, so we additionally require that
@@ -247,7 +265,114 @@ def validate_checkmk_cookie(cookie_value: str) -> str | None:
             session_id[:8] + "…",
         )
         return None
-    return username
+    return username, session_id
+
+
+# A token issued inside Checkmk carries what ties it to the Checkmk account
+# under this claim: the user's serial, and the GUI session for an SSO login.
+# ``None`` marks a user Checkmk does not know, who exists in OrbVis only.
+CHECKMK_CLAIM = "cmk"
+_ACCOUNT_RECHECK_SECONDS = 60.0
+_REFUSAL_RECHECK_SECONDS = 5.0
+_ACCOUNT_CACHE_LIMIT = 4096
+_account_checks: dict[tuple[str, int | None, str | None], tuple[float, bool]] = {}
+
+
+def checkmk_token_claims(username: str, session_id: str | None = None) -> dict[str, object]:
+    """The claims that end a token of *username* with their Checkmk account or session."""
+    if not settings.checkmk_omd_root:
+        return {}
+    root = pathlib.Path(settings.checkmk_omd_root)
+    # A Checkmk session always belongs to a Checkmk user.
+    if session_id is None and not (
+        _USERNAME_RE.fullmatch(username) and _checkmk_user_exists(root, username)
+    ):
+        return {CHECKMK_CLAIM: None}
+    binding: dict[str, object] = {"ser": _read_serial(root, username)}
+    if session_id is not None:
+        binding["sid"] = session_id
+    return {CHECKMK_CLAIM: binding}
+
+
+def carried_checkmk_claims(payload: dict[str, object]) -> dict[str, object]:
+    """The Checkmk claims of a token, for the tokens issued in exchange for it."""
+    return {CHECKMK_CLAIM: payload[CHECKMK_CLAIM]} if CHECKMK_CLAIM in payload else {}
+
+
+def checkmk_claims_valid(username: str, payload: dict[str, object]) -> bool:
+    """Whether the Checkmk account or session a token was issued for still stands.
+
+    Checkmk ends a session on logout, a user on deletion or lock, and every
+    session of a user when the password changes; a token must not outlive
+    them. The answer is kept for a minute per session, as the files behind
+    it are read on every request otherwise.
+    """
+    if not settings.checkmk_omd_root:
+        return True
+    if CHECKMK_CLAIM not in payload:
+        return False
+    binding = payload[CHECKMK_CLAIM]
+    if binding is None:
+        serial, session_id = None, None
+    elif isinstance(binding, dict):
+        serial, session_id = binding.get("ser"), binding.get("sid")
+        if not isinstance(serial, int) or not isinstance(session_id, str | None):
+            return False
+    else:
+        return False
+    key = (username, serial, session_id)
+    now = time.monotonic()
+    cached = _account_checks.get(key)
+    if cached is not None and cached[0] > now:
+        return cached[1]
+    valid = _checkmk_account_stands(username, serial, session_id)
+    if len(_account_checks) >= _ACCOUNT_CACHE_LIMIT:
+        for stale in [k for k, (until, _v) in _account_checks.items() if until <= now]:
+            del _account_checks[stale]
+        if len(_account_checks) >= _ACCOUNT_CACHE_LIMIT:
+            _account_checks.clear()
+    # A refusal is kept only briefly: a file Checkmk was rewriting must not
+    # lock the user out of the fresh login that follows.
+    ttl = _ACCOUNT_RECHECK_SECONDS if valid else _REFUSAL_RECHECK_SECONDS
+    _account_checks[key] = (now + ttl, valid)
+    return valid
+
+
+def _checkmk_account_stands(username: str, serial: int | None, session_id: str | None) -> bool:
+    # A name Checkmk cannot hold is no Checkmk user, and must not reach a path.
+    if not _USERNAME_RE.fullmatch(username):
+        return serial is None
+    root = pathlib.Path(settings.checkmk_omd_root)
+    if not _checkmk_user_exists(root, username):
+        return serial is None
+    if serial is None or cmk_integration.user_profile(username).get("locked"):
+        return False
+    if _read_serial(root, username) != serial:
+        return False
+    return session_id is None or _is_session_fully_authenticated(root, username, session_id)
+
+
+def _checkmk_user_exists(root: pathlib.Path, username: str) -> bool:
+    """Mirror of Checkmk's ``user_exists``.
+
+    Deleting a user keeps the cached profile and the sessions, and removes
+    ``transids.mk`` and ``serial.mk`` only.
+    """
+    profile_dir = root / "var" / "check_mk" / "web" / username
+    if (profile_dir / "transids.mk").exists() or (profile_dir / "serial.mk").exists():
+        return True
+    return _htpasswd_has(username)
+
+
+def _htpasswd_has(username: str) -> bool:
+    htpasswd = settings.checkmk_htpasswd
+    if not htpasswd:
+        return False
+    try:
+        lines = pathlib.Path(htpasswd).read_text().splitlines()
+    except OSError:
+        return False
+    return any(line.split(":", 1)[0] == username for line in lines)
 
 
 def checkmk_cookie_needs_two_factor(cookie_value: str) -> bool:
@@ -479,10 +604,10 @@ def _set_admin_flag(conn: sqlite3.Connection, user_id: int, is_admin: bool) -> N
     conn.execute("UPDATE users SET is_admin = ? WHERE user_id = ?", (1 if is_admin else 0, user_id))
 
 
-def create_tokens(user: User) -> TokenResponse:
+def create_tokens(user: User, claims: dict[str, object] | None = None) -> TokenResponse:
     return TokenResponse(
-        access_token=create_access_token(user.user_id),
-        refresh_token=create_refresh_token(user.user_id),
+        access_token=create_access_token(user.user_id, claims=claims),
+        refresh_token=create_refresh_token(user.user_id, claims=claims),
     )
 
 
@@ -509,6 +634,8 @@ async def _authenticate_token(
 
     user = await get_user_by_id(conn, user_id)
     if user is None or not user.is_active:
+        return None
+    if not await asyncio.to_thread(checkmk_claims_valid, user.name, payload):
         return None
     return user
 

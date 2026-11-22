@@ -59,6 +59,19 @@ def _reset_board_cache():
     _wipe()
 
 
+@pytest.fixture(autouse=True)
+def _forget_checkmk_answers():
+    # Who may see what is kept for seconds; tests change it within one.
+    from app.api.v1 import deps
+    from app.services import auth_service
+
+    deps._scope_cache.clear()
+    auth_service._account_checks.clear()
+    yield
+    deps._scope_cache.clear()
+    auth_service._account_checks.clear()
+
+
 @pytest.fixture
 def db_session() -> sqlite3.Connection:
     """Provide a per-test sqlite3 connection (was AsyncSession pre-refactor)."""
@@ -135,6 +148,19 @@ async def regular_token(client, regular_user):
 
 
 @pytest.fixture
+def login(client):
+    """Sign in anew, as a token is bound to the mode (Checkmk or not) it was issued in."""
+
+    async def _login(username: str) -> str:
+        response = await client.post(
+            "/api/v1/auth/login", json={"username": username, "password": "secret"}
+        )
+        return response.json()["access_token"]
+
+    return _login
+
+
+@pytest.fixture
 def mock_connection() -> MagicMock:
     connection = MagicMock(spec=ConnectionBase)
     connection.connection_id = "mock_connection"
@@ -153,4 +179,8 @@ def mock_connection() -> MagicMock:
     connection.get_objects = AsyncMock(return_value=[])
     connection.get_group_members = AsyncMock(return_value=[])
     connection.get_topology = AsyncMock(return_value=[])
+    scope_block = MagicMock()
+    scope_block.__aenter__ = AsyncMock(return_value=None)
+    scope_block.__aexit__ = AsyncMock(return_value=None)
+    connection.with_monitoring_scope = MagicMock(return_value=scope_block)
     return connection

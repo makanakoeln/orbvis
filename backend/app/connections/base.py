@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import NotRequired, TypedDict
 
@@ -221,10 +223,35 @@ class MetricHistoryResult:
     graphs: list[GraphGroup] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class MonitoringScope:
+    """What the monitoring shows a user: the hosts and services of ``auth_user``
+    as a contact (``None`` for all) on ``sites`` (``None`` for all sites)."""
+
+    auth_user: str | None = None
+    sites: frozenset[str] | None = None
+
+    @property
+    def restricted(self) -> bool:
+        """Whether a missing object may just be hidden from the user."""
+        return self != UNSCOPED
+
+
+UNSCOPED = MonitoringScope()
+
+
 class ConnectionBase(ABC):
     """Base class all monitoring connections must implement."""
 
     connection_id: str = "unknown"
+
+    @asynccontextmanager
+    async def with_monitoring_scope(self, scope: MonitoringScope) -> AsyncIterator[None]:
+        """Scope the queries inside the block to what *scope* may see.
+
+        Only connections with contacts and sites (Livestatus) scope anything.
+        """
+        yield
 
     @abstractmethod
     async def get_host_state(self, hostname: str) -> ObjectState:

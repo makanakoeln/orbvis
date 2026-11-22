@@ -16,7 +16,7 @@ from app.services.auth_service import (
     get_cmk_language,
     get_or_create_sso_user,
     user_has_two_factor_enabled,
-    validate_checkmk_cookie,
+    validate_checkmk_session,
 )
 
 # ---------------------------------------------------------------------------
@@ -90,7 +90,7 @@ def test_verify_htpasswd_skips_comment_lines(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# validate_checkmk_cookie
+# validate_checkmk_session
 # ---------------------------------------------------------------------------
 
 
@@ -136,14 +136,14 @@ def _make_cookie(
 def test_validate_cookie_no_omd_root(monkeypatch):
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", "")
     monkeypatch.setattr("app.services.auth_service.settings.checkmk_omd_root", "")
-    assert validate_checkmk_cookie("user:session:hash") is None
+    assert validate_checkmk_session("user:session:hash") is None
 
 
 def test_validate_cookie_valid(tmp_path, monkeypatch):
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", str(tmp_path))
     monkeypatch.setattr("app.services.auth_service.settings.checkmk_omd_root", str(tmp_path))
     cookie = _make_cookie(tmp_path, "alice", "sess123", serial=5)
-    assert validate_checkmk_cookie(cookie) == "alice"
+    assert validate_checkmk_session(cookie)[0] == "alice"
 
 
 def test_validate_cookie_wrong_hmac(tmp_path, monkeypatch):
@@ -152,7 +152,7 @@ def test_validate_cookie_wrong_hmac(tmp_path, monkeypatch):
     # Create valid structure but wrong hash
     (tmp_path / "etc").mkdir(exist_ok=True)
     (tmp_path / "etc" / "auth.secret").write_bytes(b"mysecret")
-    assert validate_checkmk_cookie("alice:sess:wronghash") is None
+    assert validate_checkmk_session("alice:sess:wronghash") is None
 
 
 def test_validate_cookie_unsafe_username(tmp_path, monkeypatch):
@@ -161,21 +161,21 @@ def test_validate_cookie_unsafe_username(tmp_path, monkeypatch):
     (tmp_path / "etc").mkdir(exist_ok=True)
     (tmp_path / "etc" / "auth.secret").write_bytes(b"mysecret")
     # Path traversal attempt
-    assert validate_checkmk_cookie("../etc/passwd:sess:hash") is None
+    assert validate_checkmk_session("../etc/passwd:sess:hash") is None
 
 
 def test_validate_cookie_refuses_a_username_with_a_trailing_newline(tmp_path, monkeypatch):
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", str(tmp_path))
     monkeypatch.setattr("app.services.auth_service.settings.checkmk_omd_root", str(tmp_path))
     cookie = _make_cookie(tmp_path, "alice\n", "sess123")
-    assert validate_checkmk_cookie(cookie) is None
+    assert validate_checkmk_session(cookie) is None
 
 
 def test_validate_cookie_no_auth_secret(tmp_path, monkeypatch):
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", str(tmp_path))
     monkeypatch.setattr("app.services.auth_service.settings.checkmk_omd_root", str(tmp_path))
     (tmp_path / "etc").mkdir(exist_ok=True)
-    assert validate_checkmk_cookie("user:sess:hash") is None
+    assert validate_checkmk_session("user:sess:hash") is None
 
 
 def test_validate_cookie_wrong_format(tmp_path, monkeypatch):
@@ -184,7 +184,7 @@ def test_validate_cookie_wrong_format(tmp_path, monkeypatch):
     (tmp_path / "etc").mkdir(exist_ok=True)
     (tmp_path / "etc" / "auth.secret").write_bytes(b"secret")
     # Missing parts — only 2 colons
-    assert validate_checkmk_cookie("user:onlyonepart") is None
+    assert validate_checkmk_session("user:onlyonepart") is None
 
 
 def test_validate_cookie_rejects_pending_2fa_25(tmp_path, monkeypatch):
@@ -194,7 +194,7 @@ def test_validate_cookie_rejects_pending_2fa_25(tmp_path, monkeypatch):
     cookie = _make_cookie(
         tmp_path, "alice", "sess123", serial=5, session_state="second_factor_auth_needed"
     )
-    assert validate_checkmk_cookie(cookie) is None
+    assert validate_checkmk_session(cookie) is None
 
 
 def test_validate_cookie_rejects_credentials_needed(tmp_path, monkeypatch):
@@ -203,7 +203,7 @@ def test_validate_cookie_rejects_credentials_needed(tmp_path, monkeypatch):
     cookie = _make_cookie(
         tmp_path, "alice", "sess123", serial=5, session_state="credentials_needed"
     )
-    assert validate_checkmk_cookie(cookie) is None
+    assert validate_checkmk_session(cookie) is None
 
 
 def test_validate_cookie_rejects_pending_2fa_24(tmp_path, monkeypatch):
@@ -235,7 +235,7 @@ def test_validate_cookie_rejects_pending_2fa_24(tmp_path, monkeypatch):
     )
     msg = b"alicesess1230"
     cookie_hash = _hmac.new(key=secret, msg=msg, digestmod=hashlib.sha256).digest().hex()
-    assert validate_checkmk_cookie(f"alice:sess123:{cookie_hash}") is None
+    assert validate_checkmk_session(f"alice:sess123:{cookie_hash}") is None
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +317,7 @@ def test_validate_cookie_accepts_24_without_2fa_configured(tmp_path, monkeypatch
     )
     msg = b"alicesess1230"
     cookie_hash = _hmac.new(key=secret, msg=msg, digestmod=hashlib.sha256).digest().hex()
-    assert validate_checkmk_cookie(f"alice:sess123:{cookie_hash}") == "alice"
+    assert validate_checkmk_session(f"alice:sess123:{cookie_hash}")[0] == "alice"
 
 
 def test_validate_cookie_rejects_logged_out_24(tmp_path, monkeypatch):
@@ -331,7 +331,7 @@ def test_validate_cookie_rejects_logged_out_24(tmp_path, monkeypatch):
         session_state=None,  # type: ignore[arg-type]
         logged_out=True,
     )
-    assert validate_checkmk_cookie(cookie) is None
+    assert validate_checkmk_session(cookie) is None
 
 
 def test_validate_cookie_rejects_unknown_session_id(tmp_path, monkeypatch):
@@ -344,14 +344,14 @@ def test_validate_cookie_rejects_unknown_session_id(tmp_path, monkeypatch):
     (user_dir / "session_info.mk").write_text(
         repr({"OTHER_SESSION": {"session_state": "logged_in"}}), encoding="utf-8"
     )
-    assert validate_checkmk_cookie(cookie) is None
+    assert validate_checkmk_session(cookie) is None
 
 
 def test_validate_cookie_rejects_missing_session_file(tmp_path, monkeypatch):
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", str(tmp_path))
     monkeypatch.setattr("app.services.auth_service.settings.checkmk_omd_root", str(tmp_path))
     cookie = _make_cookie(tmp_path, "alice", "sess123", serial=5, write_session_file=False)
-    assert validate_checkmk_cookie(cookie) is None
+    assert validate_checkmk_session(cookie) is None
 
 
 # ---------------------------------------------------------------------------

@@ -18,9 +18,15 @@ from app.api.v1.deps import (
     get_current_user,
     require_configure,
     require_connection_read,
-    resolve_auth_user,
+    resolve_monitoring_scope,
 )
-from app.connections.base import ConnectionBase, ServiceRow, TopologyRow, topology_problem_rank
+from app.connections.base import (
+    ConnectionBase,
+    MonitoringScope,
+    ServiceRow,
+    TopologyRow,
+    topology_problem_rank,
+)
 from app.core.config import settings
 from app.form_specs import FORM_SPECS_AVAILABLE
 from app.integrations import checkmk as cmk_integration
@@ -62,25 +68,9 @@ router = APIRouter()
 
 
 @asynccontextmanager
-async def auth_user_scope(connection: ConnectionBase, auth_user: str | None) -> AsyncIterator[None]:
-    """Scope livestatus queries inside the block to *auth_user*'s contact
-    visibility; ``None`` (admins / ``general.see_all`` / non-CMK setups) runs
-    UNSCOPED. Livestatus ``AuthUser`` only knows contacts, and cmkadmin
-    typically is no contact, so passing the raw username would silently
-    filter every query down to zero rows.
-    """
-    with_auth = getattr(connection, "with_auth_user", None)
-    if auth_user is not None and with_auth is not None:
-        async with with_auth(auth_user):
-            yield
-    else:
-        yield
-
-
-@asynccontextmanager
 async def _auth_scope(connection: ConnectionBase, user: User) -> AsyncIterator[None]:
-    """Resolve *user* to a Livestatus AuthUser and scope queries accordingly."""
-    async with auth_user_scope(connection, resolve_auth_user(user.name, user.is_admin)):
+    """Scope the queries inside the block to what the monitoring shows *user*."""
+    async with connection.with_monitoring_scope(resolve_monitoring_scope(user.name, user.is_admin)):
         yield
 
 
@@ -310,7 +300,7 @@ class _TopologyCacheKey:
     include_services: bool
     services_per_host: int
     top_affected_hosts: int
-    auth_user: str | None
+    scope: MonitoringScope
 
 
 _topology_cache: dict[_TopologyCacheKey, tuple[float, list[TopologyNode]]] = {}
@@ -390,7 +380,7 @@ async def build_topology_response(
     """Fetch topology + (optionally) per-host services and return TopologyNodes.
 
     Shared between the REST endpoint and the WS broadcast loop so both produce
-    identical payloads. Caller is responsible for any auth_user context and
+    identical payloads. Caller is responsible for any monitoring scope and
     caching — this helper just runs the queries.
     """
     rows = await connection.get_topology()
@@ -470,7 +460,7 @@ async def get_topology(
         if top_affected_hosts is not None
         else settings.flow_board_top_affected_hosts
     )
-    auth_user = resolve_auth_user(current_user.name, current_user.is_admin)
+    scope = resolve_monitoring_scope(current_user.name, current_user.is_admin)
     cache_key = _TopologyCacheKey(
         connection_id=connection_id,
         root=root,
@@ -479,7 +469,7 @@ async def get_topology(
         include_services=include_services,
         services_per_host=limit,
         top_affected_hosts=top_k,
-        auth_user=auth_user,
+        scope=scope,
     )
     ttl = settings.flow_board_topology_cache_ttl
 
@@ -507,13 +497,7 @@ async def get_topology(
                     parent_layers=parent_layers,
                 )
 
-            # auth_user is None outside CMK or for see-all callers, so the
-            # contact-group wrap only fires when the connection supports it
-            # (LivestatusConnection does, the test backend doesn't).
-            if auth_user is not None and hasattr(connection, "with_auth_user"):
-                async with connection.with_auth_user(auth_user):
-                    result = await _build()
-            else:
+            async with connection.with_monitoring_scope(scope):
                 result = await _build()
 
             # Insertion-order eviction (CPython 3.7+ dicts preserve insertion order).
@@ -710,8 +694,8 @@ async def list_backend_objects(
     Non-admin editors are scoped to their Checkmk contact groups so they only see
     hosts they monitor.
     """
-    auth_user = resolve_auth_user(user.name, user.is_admin)
-    return await get_connection_objects(connection_id, obj_type, host, search, auth_user=auth_user)
+    scope = resolve_monitoring_scope(user.name, user.is_admin)
+    return await get_connection_objects(connection_id, obj_type, host, search, scope=scope)
 
 
 class FolderOption(BaseModel):
@@ -729,7 +713,7 @@ async def list_backend_folders(
     """Return the connection's SETUP folders (for the foldertree root picker).
 
     Stays configure-gated: the raw SETUP folder skeleton is not scoped by
-    ``with_auth_user`` (that filters host rows, not folder names), so exposing it
+    ``with_monitoring_scope`` (that filters host rows, not folder names), so exposing it
     to non-configure users would disclose folder names outside their access.
     """
     return await list_connection_folders(connection_id)
@@ -1035,14 +1019,20 @@ def _require_command_permission(user: User, action: str) -> None:
 
 
 async def _require_target_visible(
-    connection: ConnectionBase, user: User, host: str, service: str | None = None
+    connection: ConnectionBase,
+    user: User,
+    site_id: str | None,
+    host: str,
+    service: str | None = None,
 ) -> None:
     """Reject commands on objects outside the user's contact-group visibility.
 
     The livestatus command pipe enforces no ACLs of its own, so without this
     check the per-verb permission would let a user act on *any* object — in
     Checkmk itself the command ACL restricts actions to visible objects.
-    Admins/see-all users run unscoped; the lookup then only catches typos.
+    Admins/see-all users run unscoped; the lookup then only catches typos. The
+    command goes to *site_id* (None: the own site), which must be one of the
+    user's sites too.
     """
     host_visible = getattr(connection, "host_visible", None)
     service_visible = getattr(connection, "service_visible", None)
@@ -1050,9 +1040,9 @@ async def _require_target_visible(
         return
     async with _auth_scope(connection, user):
         if service is None:
-            visible = await host_visible(host)
+            visible = await host_visible(host, site_id)
         else:
-            visible = await service_visible(host, service)
+            visible = await service_visible(host, service, site_id)
     if not visible:
         # 404 (not 403) so the response doesn't leak whether the object exists.
         raise HTTPException(status_code=404, detail="Object not found or not visible")
@@ -1069,7 +1059,7 @@ async def host_action(
     connection = get_connection(connection_id)
     if connection is None or not hasattr(connection, "send_command"):
         raise HTTPException(status_code=404, detail="Connection not found or not livestatus-backed")
-    await _require_target_visible(connection, user, body.host_name)
+    await _require_target_visible(connection, user, body.site_id, body.host_name)
     try:
         await connection.send_command(cmd, body.site_id)
     except Exception as exc:
@@ -1088,7 +1078,9 @@ async def service_action(
     connection = get_connection(connection_id)
     if connection is None or not hasattr(connection, "send_command"):
         raise HTTPException(status_code=404, detail="Connection not found or not livestatus-backed")
-    await _require_target_visible(connection, user, body.host_name, body.service_description)
+    await _require_target_visible(
+        connection, user, body.site_id, body.host_name, body.service_description
+    )
     try:
         await connection.send_command(cmd, body.site_id)
     except Exception as exc:

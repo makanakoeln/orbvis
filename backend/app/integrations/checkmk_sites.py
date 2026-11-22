@@ -155,3 +155,28 @@ def load_sites() -> dict[str, dict[str, Any]] | None:
         except Exception as exc:
             log.warning("Skipping site %r — invalid spec: %s", site_id, exc)
     return out or None
+
+
+def site_at(host: str, port: int) -> str | None:
+    """The configured site whose Livestatus listens on *host*:*port*, if one does.
+
+    A connection to it is not federated, so this names the site its rows are of.
+    """
+    p = _sites_mk_path()
+    if p is None or not p.is_file():
+        return None
+    try:
+        raw = _cmk_integration.exec_mk_file(p, {"sites": {}}).get("sites", {})
+    except Exception as exc:
+        log.warning("Failed to parse %s: %s", p, exc)
+        return None
+    if not isinstance(raw, dict):
+        return None
+    for site_id, spec in raw.items():
+        sock = spec.get("socket") if isinstance(spec, dict) else None
+        if not (isinstance(sock, tuple) and len(sock) == 2 and sock[0] in ("tcp", "tcp6")):
+            continue
+        address = sock[1].get("address") if isinstance(sock[1], dict) else None
+        if isinstance(address, tuple | list) and tuple(address) == (host, port):
+            return str(site_id)
+    return None

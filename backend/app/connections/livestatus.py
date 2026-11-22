@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, TypedDict, cast, override
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
@@ -29,6 +29,7 @@ import httpx
 
 from app.connections.base import (
     BI_INT_TO_STATE,
+    UNSCOPED,
     ConnectionBase,
     FolderInfo,
     FolderTreeData,
@@ -37,6 +38,7 @@ from app.connections.base import (
     GraphGroup,
     GroupMemberRow,
     MetricHistoryResult,
+    MonitoringScope,
     ServiceMatchRow,
     ServiceRow,
     TopologyRow,
@@ -75,10 +77,11 @@ class LivestatusProtocolError(RuntimeError):
     """
 
 
-# When set, every Livestatus query in the current asyncio task includes
-# ``AuthUser: <username>`` so Livestatus only returns objects the user
-# is a contact for (contact-group filtering).
-_auth_user_ctx: ContextVar[str | None] = ContextVar("_auth_user_ctx", default=None)
+# Every Livestatus query in the current asyncio task is scoped to it: with
+# ``AuthUser: <username>`` Livestatus only returns objects the user is a contact
+# for, and only the user's sites are asked. Every cache of query results is
+# keyed by it.
+_scope_ctx: ContextVar[MonitoringScope] = ContextVar("_scope_ctx", default=UNSCOPED)
 
 
 def _site_ca_file() -> str | None:
@@ -98,7 +101,7 @@ def _trusted_cas(ca_file: str, _mtime: int) -> ssl.SSLContext:
 
 # The requesting user's SETUP-folder read visibility, used by ``get_folder_tree``
 # to mark which (otherwise unscoped) folders the user may see. Distinct from
-# ``_auth_user_ctx``: a see-all guest scopes folders by contact group yet has no
+# ``_scope_ctx``: a see-all guest scopes folders by contact group yet has no
 # Livestatus AuthUser. ``None`` means unrestricted (standalone / not set).
 _folder_scope_ctx: ContextVar[FolderScope | None] = ContextVar("_folder_scope_ctx", default=None)
 
@@ -965,24 +968,29 @@ class LivestatusConnection(ConnectionBase):
         )
         # Keyed by AuthUser scope (None = unscoped): contact-scoped users get
         # a filtered aggregation list, so entries must not leak across scopes.
-        self._aggregations_cache: dict[str | None, tuple[float, list[AggregationInfo]]] = {}
+        self._aggregations_cache: dict[MonitoringScope, tuple[float, list[AggregationInfo]]] = {}
         # Per-site trust: last successful foldertree host rows per
         # (auth-scope, site-filter) -> site_id, replayed when a site dies.
         self._ft_rows_cache: dict[
-            tuple[str | None, bool, tuple[str, ...] | None],
+            tuple[MonitoringScope, bool, tuple[str, ...] | None],
             dict[str, tuple[float, list[FolderTreeHostRow]]],
         ] = {}
         # Per (auth-scope, host-set) cache for get_services_summary
         # (TTL=_SERVICES_SUMMARY_CACHE_TTL).
         self._services_summary_cache: dict[
-            tuple[str | None, frozenset[str]], tuple[float, dict[str, ServicesSummary]]
+            tuple[MonitoringScope, frozenset[str]], tuple[float, dict[str, ServicesSummary]]
         ] = {}
 
         # Auto-federate when this connection points at the central site's local
         # Livestatus socket — the socket only sees local data, so MultiSiteConnection
         # is required to also reach remote-site hosts/services.
+        self._local_socket = _is_central_local_socket(host, socket_path)
+        # The site a TCP connection reaches, as sites.mk names it (None: unknown).
+        self._socket_site = (
+            _cmk_sites.site_at(host, port) if host and settings.checkmk_omd_root else None
+        )
         self._sites: dict[str, dict[str, object]] | None = (
-            _cmk_sites.load_sites() if _is_central_local_socket(host, socket_path) else None
+            _cmk_sites.load_sites() if self._local_socket else None
         )
         self._mc: MultiSiteConnection | None = None  # lazy
         self._mc_mtime: float = 0.0
@@ -1013,23 +1021,24 @@ class LivestatusConnection(ConnectionBase):
             logger.info("Livestatus single-site via cmk.livestatus_client (%s)", self._ss_socketurl)
 
     @asynccontextmanager
-    async def with_auth_user(self, username: str) -> AsyncIterator[None]:
-        """Context manager: scope Livestatus queries to *username*'s contact groups.
+    @override
+    async def with_monitoring_scope(self, scope: MonitoringScope) -> AsyncIterator[None]:
+        """Context manager: scope Livestatus queries to what *scope* may see.
 
-        While active, every ``_query_raw`` call in this asyncio task appends
-        ``AuthUser: <username>`` to the LQL request so Livestatus only returns
-        hosts/services the user is a contact for.
+        While active, every query in this asyncio task carries
+        ``AuthUser: <username>``, so Livestatus only returns hosts and services
+        the user is a contact for, and asks only the sites of *scope*.
         """
-        token = _auth_user_ctx.set(username)
+        token = _scope_ctx.set(scope)
         try:
             yield
         finally:
-            _auth_user_ctx.reset(token)
+            _scope_ctx.reset(token)
 
     @asynccontextmanager
     async def with_folder_scope(self, scope: FolderScope | None) -> AsyncIterator[None]:
         """Context manager: scope the SETUP folder skeleton (``get_folder_tree``)
-        to *scope*'s readable folders. Independent of ``with_auth_user`` because
+        to *scope*'s readable folders. Independent of ``with_monitoring_scope`` because
         folder-read permission and monitoring host visibility differ."""
         token = _folder_scope_ctx.set(scope)
         try:
@@ -1079,25 +1088,35 @@ class LivestatusConnection(ConnectionBase):
             site_id=_default_site_id(sid),
         )
 
-    async def host_visible(self, hostname: str) -> bool:
-        """Whether *hostname* exists and is visible in the current auth scope.
+    async def host_visible(self, hostname: str, site_id: str | None = None) -> bool:
+        """Whether *hostname* exists on *site_id* and is visible in the current auth scope.
 
-        Run inside ``with_auth_user`` this answers "is the user a contact for
+        Run inside ``with_monitoring_scope`` this answers "is the user a contact for
         this host" — the commands API uses it so the livestatus pipe (which
         itself enforces no ACLs) can't be used on objects outside the user's
-        contact groups.
+        contact groups or sites. *site_id* (None: the own site) is where the
+        command goes; a host of the same name elsewhere does not count.
         """
         query = f"GET hosts\nColumns: name\nFilter: name = {_ls_escape(hostname)}\n"
-        return bool(await self._query(query))
+        return await self._visible_on(query, site_id)
 
-    async def service_visible(self, host: str, service: str) -> bool:
+    async def service_visible(self, host: str, service: str, site_id: str | None = None) -> bool:
         """Service counterpart of :meth:`host_visible`."""
         query = (
             "GET services\nColumns: description\n"
             f"Filter: host_name = {_ls_escape(host)}\n"
             f"Filter: description = {_ls_escape(service)}\n"
         )
-        return bool(await self._query(query))
+        return await self._visible_on(query, site_id)
+
+    async def _visible_on(self, query: str, site_id: str | None) -> bool:
+        if not self.site_in_scope(site_id):
+            return False
+        rows = await self._query_with_site(query)
+        if not self._sites:
+            return bool(rows)
+        target = _default_site_id(site_id)
+        return any(_default_site_id(site) == target for site, _row in rows)
 
     async def get_service_perf_and_cmd(self, host: str, service: str) -> tuple[str, str]:
         """Return (perf_data, check_command) for a single service."""
@@ -1976,7 +1995,7 @@ class LivestatusConnection(ConnectionBase):
         Runs inside an ``asyncio.to_thread`` worker; uses the sync cmk client
         directly or spins up a fresh event loop to drive our async
         ``_query_raw``. ``AuthUser:`` is injected automatically via the
-        ``_auth_user_ctx`` ContextVar set by ``with_auth_user(...)``.
+        ``_scope_ctx`` ContextVar set by ``with_monitoring_scope(...)``.
 
         Three pieces of compatibility shimming:
         - cmk.bi hardcodes ``Cache: reload`` in compiler.py + data_fetcher.py.
@@ -1999,7 +2018,7 @@ class LivestatusConnection(ConnectionBase):
 
         lql = "\n".join(line for line in str(query).split("\n") if not line.startswith("Cache:"))
 
-        auth_token = _auth_user_ctx.set(None) if fetch_full_data else None
+        auth_token = _scope_ctx.set(UNSCOPED) if fetch_full_data else None
         try:
             if self._sites:
                 sites_filter: list[str] | None = None
@@ -2019,7 +2038,7 @@ class LivestatusConnection(ConnectionBase):
                     loop.close()
         finally:
             if auth_token is not None:
-                _auth_user_ctx.reset(auth_token)
+                _scope_ctx.reset(auth_token)
         site_id = _default_site_id()
         return LivestatusResponse([[site_id, *row] for row in rows])
 
@@ -2058,9 +2077,9 @@ class LivestatusConnection(ConnectionBase):
         # Contact-scoped callers get a per-user filtered list (branch titles
         # can be as sensitive as SETUP folder names), so the cache must be
         # keyed by the auth scope — one unscoped entry would leak across users.
-        auth_user = _auth_user_ctx.get()
+        scope = _scope_ctx.get()
         now = time.time()
-        cached = self._aggregations_cache.get(auth_user)
+        cached = self._aggregations_cache.get(scope)
         if cached is not None and now - cached[0] < 60.0:
             return cached[1]
         # Drop expired entries so the per-user keying can't grow unbounded
@@ -2076,14 +2095,14 @@ class LivestatusConnection(ConnectionBase):
                 _cmk_integration.cmk_bi_list_aggregations,
                 self._bi_query_sync,
                 site_id,
-                auth_user is not None,
+                scope.restricted,
             )
             if entries:
                 result = [
                     AggregationInfo(id=e["id"], title=e["title"], pack_id=e["pack_id"])
                     for e in entries
                 ]
-                self._aggregations_cache[auth_user] = (now, result)
+                self._aggregations_cache[scope] = (now, result)
                 return result
 
         # Standalone-mode fallback: REST API
@@ -2109,7 +2128,7 @@ class LivestatusConnection(ConnectionBase):
                 title = str(aggr.get("title", "") or aid)
                 result_rest.append(AggregationInfo(id=aid, title=title, pack_id=pack_id))
 
-        self._aggregations_cache[auth_user] = (now, result_rest)
+        self._aggregations_cache[scope] = (now, result_rest)
         return result_rest
 
     async def get_aggregation_tree(
@@ -2127,7 +2146,7 @@ class LivestatusConnection(ConnectionBase):
                 site_id,
                 aggregation_id,
                 max_depth,
-                _auth_user_ctx.get() is not None,
+                _scope_ctx.get().restricted,
             )
             if tree is not None:
                 return AggregationNode.model_validate(tree)
@@ -2268,8 +2287,8 @@ class LivestatusConnection(ConnectionBase):
         # UI greys them out. The cache is keyed by all a request's rows depend
         # on: a contact-scoped user must never see another user's host rows, nor
         # current states for hard ones; the site filter narrows the rows.
-        dead_sites = sorted(self._mc_dead) if self._sites else []
-        cache_key = (_auth_user_ctx.get(), only_hard, tuple(sorted(sites)) if sites else None)
+        dead_sites = self.dead_sites()
+        cache_key = (_scope_ctx.get(), only_hard, tuple(sorted(sites)) if sites else None)
         now = time.monotonic()
         # Bound the per-scope cache: SSE groups are few, but REST calls from
         # rotating contact-scoped users would otherwise accumulate forever.
@@ -2367,7 +2386,7 @@ class LivestatusConnection(ConnectionBase):
         if not hostnames:
             return {}
 
-        cache_key = (_auth_user_ctx.get(), frozenset(hostnames))
+        cache_key = (_scope_ctx.get(), frozenset(hostnames))
         cached = self._services_summary_cache.get(cache_key)
         now = time.monotonic()
         if cached is not None and now - cached[0] < self._SERVICES_SUMMARY_CACHE_TTL:
@@ -2564,7 +2583,10 @@ class LivestatusConnection(ConnectionBase):
         sync. The client adds OutputFormat/ResponseHeader framing itself, so
         *lql* is the bare query — same contract as ``_run_multisite_sync``.
         """
-        headers = _auth_user_header(_auth_user_ctx.get())
+        scope = _scope_ctx.get()
+        if self._own_site_out_of_scope(scope):
+            return []
+        headers = _auth_user_header(scope.auth_user)
         conn = self._make_singlesite_connection()
         try:
             return list(conn.query(_lql_to_query(lql), add_headers=headers))
@@ -2679,7 +2701,13 @@ class LivestatusConnection(ConnectionBase):
             mc = self._mc
             assert mc is not None  # rebuilt above when missing
 
-            headers = _auth_user_header(_auth_user_ctx.get())
+            scope = _scope_ctx.get()
+            headers = _auth_user_header(scope.auth_user)
+            if scope.sites is not None:
+                wanted = self._sites if only_sites is None else only_sites
+                only_sites = [s for s in wanted if s in scope.sites]
+                if not only_sites:
+                    return []
 
             mc.set_only_sites(only_sites)
             try:
@@ -2689,6 +2717,34 @@ class LivestatusConnection(ConnectionBase):
 
             self._log_dead_site_transitions(mc.dead_sites())
             return list(rows)
+
+    def _own_site_out_of_scope(self, scope: MonitoringScope) -> bool:
+        """Whether the site of an unfederated connection is outside the user's sites.
+
+        The own socket serves only the own site, a TCP socket the site sites.mk
+        names for its address. Of any other socket the site is unknown, so a
+        user kept to some sites gets nothing from it.
+        """
+        if scope.sites is None:
+            return False
+        site = _default_site_id() if self._local_socket else self._socket_site
+        return site is None or site not in scope.sites
+
+    def site_in_scope(self, site_id: str | None) -> bool:
+        """Whether *site_id* (None: the own site) is one the current scope may see."""
+        scope = _scope_ctx.get()
+        if scope.sites is None:
+            return True
+        if not self._sites:
+            return not self._own_site_out_of_scope(scope)
+        return _default_site_id(site_id) in scope.sites
+
+    def dead_sites(self) -> list[str]:
+        """The dead sites of the federation the current scope may see."""
+        if not self._sites:
+            return []
+        allowed = _scope_ctx.get().sites
+        return sorted(self._mc_dead if allowed is None else self._mc_dead & allowed)
 
     def _log_dead_site_transitions(self, dead: Mapping[str, Mapping[str, object]]) -> None:
         """Log only when a site enters or leaves the dead set, not every query."""
@@ -2755,10 +2811,11 @@ class LivestatusConnection(ConnectionBase):
         raise AssertionError("unreachable")  # pragma: no cover
 
     async def _query_raw(self, query: str) -> list[LivestatusRow]:
+        scope = _scope_ctx.get()
+        if self._own_site_out_of_scope(scope):
+            return []
         lql = query.rstrip("\n") + "\nOutputFormat: json\nResponseHeader: fixed16\n"
-        auth_user = _auth_user_ctx.get()
-        if auth_user:
-            lql += f"AuthUser: {auth_user}\n"
+        lql += _auth_user_header(scope.auth_user)
         lql += "\n"
 
         reader, writer = await self._open_connection()

@@ -6,12 +6,19 @@ import asyncio
 import gc
 import logging
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from app.connections.base import BI_INT_TO_STATE, FolderTreeData, GeoHost, ServiceRow
+from app.connections.base import (
+    BI_INT_TO_STATE,
+    UNSCOPED,
+    FolderTreeData,
+    GeoHost,
+    MonitoringScope,
+    ServiceRow,
+)
 from app.core.config import settings
 from app.integrations.checkmk import FolderScope
 from app.schemas.board import (
@@ -109,25 +116,17 @@ async def get_connection_objects(
     obj_type: str,
     host: str | None = None,
     search: str | None = None,
-    auth_user: str | None = None,
+    scope: MonitoringScope = UNSCOPED,
 ) -> list[str]:
     """Return available object names from a connection (for autocomplete).
 
-    When *auth_user* is set and Checkmk is configured, the lookup runs under a
-    Livestatus AuthUser so a monitoring user only sees hosts in their contact
-    groups (mirrors :func:`get_board_states`).
+    The lookup runs under *scope*, so a monitoring user only sees the hosts of
+    their contact groups on their sites (mirrors :func:`get_board_states`).
     """
     connection = get_connection(connection_id)
     if connection is None:
         return []
-    if (
-        auth_user is not None
-        and settings.checkmk_omd_root
-        and hasattr(connection, "with_auth_user")
-    ):
-        async with connection.with_auth_user(auth_user):
-            raw = await connection.get_objects(obj_type, host, search)
-    else:
+    async with connection.with_monitoring_scope(scope):
         raw = await connection.get_objects(obj_type, host, search)
     if obj_type == "service" and host:
         # raw items are "hostname;service_description"; defensive in case a
@@ -137,19 +136,21 @@ async def get_connection_objects(
     return raw
 
 
+_NO_FOLDERS = FolderScope(see_all=False)
+
+
 async def get_board_states(
     cfg: BoardConfig,
-    auth_user: str | None = None,
+    scope: MonitoringScope = UNSCOPED,
     can_view_board: Callable[[str], bool] | None = None,
     folder_scope: FolderScope | None = None,
 ) -> MapStates:
     """Fetch current states for all objects in a board.
 
-    When *auth_user* is provided and CHECKMK_OMD_ROOT is configured, Livestatus
-    queries are scoped to that user's contact groups so they only see objects
+    Livestatus queries are scoped to *scope*, so the user only sees objects
     they are authorised for. *folder_scope* independently scopes a foldertree
     board's SETUP folder skeleton to the folders the user may read (see-all
-    guests see all hosts but not all folder names) — distinct from *auth_user*.
+    guests see all hosts but not all folder names) — distinct from *scope*.
     """
     connection_id = cfg.connection_id
     connection = get_connection(connection_id)
@@ -165,23 +166,17 @@ async def get_board_states(
 
     async def _run() -> MapStates:
         # Folder scope is set for every CMK request (admins included) so the
-        # folder tree is filtered by SETUP read-permission; auth_user adds the
-        # Livestatus host filter only for non-see-all monitoring users.
-        if (
-            auth_user is not None
-            and settings.checkmk_omd_root
-            and hasattr(connection, "with_auth_user")
-        ):
-            async with connection.with_auth_user(auth_user):
-                return await _execute_board_states(
-                    cfg, connection, auth_user=auth_user, can_view_board=can_view_board
-                )
-        return await _execute_board_states(
-            cfg, connection, auth_user=auth_user, can_view_board=can_view_board
-        )
+        # folder tree is filtered by SETUP read-permission, independently of
+        # the monitoring scope.
+        async with connection.with_monitoring_scope(scope):
+            return await _execute_board_states(
+                cfg, connection, scope=scope, can_view_board=can_view_board
+            )
 
     if settings.checkmk_omd_root and hasattr(connection, "with_folder_scope"):
-        async with connection.with_folder_scope(folder_scope):
+        # A caller that names no folder scope may read no folder: a board that
+        # turned into a folder tree while streamed shows none until rejoined.
+        async with connection.with_folder_scope(folder_scope or _NO_FOLDERS):
             return await _run()
     return await _run()
 
@@ -206,7 +201,7 @@ async def _derive_connection_ok(states: list[ObjectState], connection: Connectio
 async def _execute_board_states(
     cfg: BoardConfig,
     connection: ConnectionBase,
-    auth_user: str | None = None,
+    scope: MonitoringScope = UNSCOPED,
     can_view_board: Callable[[str], bool] | None = None,
 ) -> MapStates:
     """Inner state-fetch implementation; must be called with auth context already set."""
@@ -218,7 +213,7 @@ async def _execute_board_states(
 
     if cfg.view.type == "presentation":
         return await _get_presentation_states(
-            cfg, connection, auth_user=auth_user, can_view_board=can_view_board
+            cfg, connection, scope=scope, can_view_board=can_view_board
         )
 
     # Inflate worldmap automap-source hosts into transient board objects so
@@ -231,7 +226,7 @@ async def _execute_board_states(
         objects,
         default_connection=connection,
         default_connection_id=cfg.connection_id,
-        auth_user=auth_user,
+        scope=scope,
         can_view_board=can_view_board,
         visited_maps=frozenset({cfg.name}),
     )
@@ -330,7 +325,7 @@ async def _states_for_objects(
     *,
     default_connection: ConnectionBase,
     default_connection_id: str,
-    auth_user: str | None = None,
+    scope: MonitoringScope = UNSCOPED,
     can_view_board: Callable[[str], bool] | None = None,
     board_cfg_cache: dict[str, BoardConfig | None] | None = None,
     visited_maps: frozenset[str] = frozenset(),
@@ -361,7 +356,7 @@ async def _states_for_objects(
         return await _get_board_states_batched(
             conn,
             group_objs,
-            auth_user=auth_user,
+            scope=scope,
             can_view_board=can_view_board,
             board_cfg_cache=board_cfg_cache,
             _visited_maps=visited_maps,
@@ -424,7 +419,7 @@ async def _resolve_host_states(
     connection: ConnectionBase,
     hosts_soft: list[BoardObject],
     hosts_hard: list[BoardObject],
-    auth_user: str | None,
+    scope: MonitoringScope,
     results: dict[str, ObjectState],
 ) -> None:
     """Batch-fetch host states, then enrich with service summaries and
@@ -447,9 +442,9 @@ async def _resolve_host_states(
             if batch_ok and obj.host_name not in batch:
                 # Permission-filtered batches return only the hosts a non-admin
                 # user is allowed to see; for that user the missing entry is a
-                # permission denial. For admin/SSO-admin context (auth_user is
-                # None) the host is *actually* not present in monitoring data.
-                state_value = "NO_PERMISSION" if auth_user is not None else "NOT_FOUND"
+                # permission denial. Unscoped (admin/SSO-admin), the host is
+                # *actually* not present in monitoring data.
+                state_value = "NO_PERMISSION" if scope.restricted else "NOT_FOUND"
                 results[obj.id] = ObjectState(object_id=obj.id, type="host", state=state_value)
             else:
                 raw = batch.get(obj.host_name)
@@ -524,7 +519,7 @@ async def _resolve_service_states(
     connection: ConnectionBase,
     svcs_soft: list[BoardObject],
     svcs_hard: list[BoardObject],
-    auth_user: str | None,
+    scope: MonitoringScope,
     results: dict[str, ObjectState],
 ) -> None:
     """Batch-fetch service states (soft and hard groups) into *results*."""
@@ -549,7 +544,7 @@ async def _resolve_service_states(
             assert obj.host_name is not None and obj.service_description is not None
             key = (obj.host_name, obj.service_description)
             if batch_ok and key not in svc_batch:
-                state_value = "NO_PERMISSION" if auth_user is not None else "NOT_FOUND"
+                state_value = "NO_PERMISSION" if scope.restricted else "NOT_FOUND"
                 results[obj.id] = ObjectState(object_id=obj.id, type="service", state=state_value)
             else:
                 raw = svc_batch.get(key)
@@ -641,7 +636,7 @@ async def _resolve_individual_states(
 
 async def _resolve_map_link_states(
     map_objects: list[BoardObject],
-    auth_user: str | None,
+    scope: MonitoringScope,
     can_view_board: Callable[[str], bool] | None,
     board_cfg_cache: dict[str, BoardConfig | None],
     visited_maps: frozenset[str],
@@ -672,7 +667,7 @@ async def _resolve_map_link_states(
             board_states[map_name] = await _linked_board_states(
                 ref_cfg,
                 ref_backend,
-                auth_user=auth_user,
+                scope=scope,
                 can_view_board=can_view_board,
                 board_cfg_cache=board_cfg_cache,
                 visited_maps=visited_maps | {map_name},
@@ -705,7 +700,7 @@ async def _linked_board_states(
     ref_cfg: BoardConfig,
     ref_backend: ConnectionBase,
     *,
-    auth_user: str | None,
+    scope: MonitoringScope,
     can_view_board: Callable[[str], bool] | None,
     board_cfg_cache: dict[str, BoardConfig | None],
     visited_maps: frozenset[str],
@@ -734,7 +729,7 @@ async def _linked_board_states(
         included_objs,
         default_connection=ref_backend,
         default_connection_id=ref_cfg.connection_id,
-        auth_user=auth_user,
+        scope=scope,
         can_view_board=can_view_board,
         board_cfg_cache=board_cfg_cache,
         visited_maps=visited_maps,
@@ -744,7 +739,7 @@ async def _linked_board_states(
 async def _get_board_states_batched(
     connection: ConnectionBase,
     objects: list[BoardObject],
-    auth_user: str | None = None,
+    scope: MonitoringScope = UNSCOPED,
     can_view_board: Callable[[str], bool] | None = None,
     board_cfg_cache: dict[str, BoardConfig | None] | None = None,
     _visited_maps: frozenset[str] | None = None,
@@ -773,13 +768,13 @@ async def _get_board_states_batched(
     bins = _bin_board_objects(objects)
     results: dict[str, ObjectState] = {}
 
-    await _resolve_host_states(connection, bins.hosts_soft, bins.hosts_hard, auth_user, results)
-    await _resolve_service_states(connection, bins.svcs_soft, bins.svcs_hard, auth_user, results)
+    await _resolve_host_states(connection, bins.hosts_soft, bins.hosts_hard, scope, results)
+    await _resolve_service_states(connection, bins.svcs_soft, bins.svcs_hard, scope, results)
     await _resolve_aggregation_states(connection, bins.aggregation_objs, results)
     await _resolve_individual_states(connection, bins.lines + bins.others, results)
     await _resolve_map_link_states(
         bins.map_objects,
-        auth_user=auth_user,
+        scope=scope,
         can_view_board=can_view_board,
         board_cfg_cache=board_cfg_cache,
         visited_maps=_visited_maps,
@@ -869,7 +864,7 @@ async def _aggregate_host_with_services(
 async def _get_presentation_states(
     cfg: BoardConfig,
     connection: ConnectionBase,
-    auth_user: str | None = None,
+    scope: MonitoringScope = UNSCOPED,
     can_view_board: Callable[[str], bool] | None = None,
 ) -> MapStates:
     """Resolve live states for the bound data elements of a presentation board.
@@ -883,7 +878,7 @@ async def _get_presentation_states(
         _presentation_objects(cfg),
         default_connection=connection,
         default_connection_id=cfg.connection_id,
-        auth_user=auth_user,
+        scope=scope,
         can_view_board=can_view_board,
         visited_maps=frozenset({cfg.name}),
     )
@@ -894,6 +889,12 @@ async def _get_presentation_states(
     return MapStates(
         map_name=cfg.name, states=states, generated_at=time.time(), connection_ok=connection_ok
     )
+
+
+def links_other_boards(cfg: BoardConfig) -> bool:
+    """Whether *cfg* shows the state of other boards, which some viewers may not see."""
+    objects = _presentation_objects(cfg) if cfg.view.type == "presentation" else cfg.objects
+    return any(o.type == "map" and o.map_name for o in objects)
 
 
 def _presentation_objects(cfg: BoardConfig) -> list[BoardObject]:
@@ -1330,22 +1331,22 @@ def _build_folder_tree(data: FolderTreeData, fv: FolderTreeView) -> FolderTreeNo
 # ---------------------------------------------------------------------------
 
 
-def drop_board_snapshots[V](snapshot: dict[tuple[str, str | None], V], board_name: str) -> None:
+def drop_board_snapshots[V](snapshot: dict[tuple[str, Hashable], V], board_name: str) -> None:
     """Drop every (board, user) entry for ``board_name`` from a snapshot dict.
 
-    The broadcast-loop snapshot dicts are keyed by ``(board_name, auth_user)``;
+    The broadcast-loop snapshot dicts are keyed by ``(board_name, group)``;
     forgetting a board means removing all of its per-user entries.
     """
     for key in [k for k in snapshot if k[0] == board_name]:
         snapshot.pop(key, None)
 
 
-# (board_name, auth_user) → (host_name → volatile-fields hash)
-_topology_snapshots: dict[tuple[str, str | None], dict[str, int]] = {}
+# (board_name, group) → (host_name → volatile-fields hash)
+_topology_snapshots: dict[tuple[str, Hashable], dict[str, int]] = {}
 # Parallel to _topology_snapshots, hashing only the check-timing fields that
 # _hash_topology_node deliberately omits. Lets compute_topology_delta emit a
 # slim timing patch for hosts that re-checked but didn't otherwise change.
-_topology_timing_snapshots: dict[tuple[str, str | None], dict[str, int]] = {}
+_topology_timing_snapshots: dict[tuple[str, Hashable], dict[str, int]] = {}
 
 
 def _hash_topology_node_timing(n: TopologyNode) -> int:
@@ -1398,12 +1399,12 @@ def _hash_topology_node(n: TopologyNode) -> int:
 
 def compute_topology_delta(
     board_name: str,
-    auth_user: str | None,
+    group: Hashable,
     current: list[TopologyNode],
     *,
     force_full: bool = False,
 ) -> TopologyDelta:
-    """Diff `current` against the previous snapshot for (board_name, auth_user).
+    """Diff `current` against the previous snapshot for (board_name, group).
 
     Side effect: stores the new snapshot in `_topology_snapshots` so the next
     call returns deltas relative to this one.
@@ -1413,7 +1414,7 @@ def compute_topology_delta(
     Flow Board's next-check / overdue readouts stay live without re-sending whole
     nodes. Empty on a full send (timing rides inside the node payloads).
     """
-    key = (board_name, auth_user)
+    key = (board_name, group)
     prev = _topology_snapshots.get(key)
     prev_timing = _topology_timing_snapshots.get(key)
     new_hashes = {n.name: _hash_topology_node(n) for n in current}
@@ -1458,14 +1459,14 @@ def compute_topology_delta(
     )
 
 
-def drop_topology_snapshot(board_name: str, auth_user: str | None = None) -> None:
+def drop_topology_snapshot(board_name: str, group: Hashable | None = None) -> None:
     """Forget the snapshot for a board (call when broadcast loop ends or board is deleted).
 
-    With `auth_user=None`, drops snapshots for *all* users of the board.
+    With `group=None`, drops snapshots for *all* users of the board.
     """
-    if auth_user is not None:
-        _topology_snapshots.pop((board_name, auth_user), None)
-        _topology_timing_snapshots.pop((board_name, auth_user), None)
+    if group is not None:
+        _topology_snapshots.pop((board_name, group), None)
+        _topology_timing_snapshots.pop((board_name, group), None)
         return
     drop_board_snapshots(_topology_snapshots, board_name)
     drop_board_snapshots(_topology_timing_snapshots, board_name)
@@ -1478,11 +1479,11 @@ def drop_topology_snapshot(board_name: str, auth_user: str | None = None) -> Non
 # tick, so the delta is much smaller in steady state.
 # ---------------------------------------------------------------------------
 
-# (board_name, auth_user) → (object_id → volatile-fields hash)
-_state_snapshots: dict[tuple[str, str | None], dict[str, int]] = {}
+# (board_name, group) → (object_id → volatile-fields hash)
+_state_snapshots: dict[tuple[str, Hashable], dict[str, int]] = {}
 # Separate from _state_snapshots so timing-only ticks ride a slim ObjectTiming
 # patch instead of forcing a full-state re-send.
-_timing_snapshots: dict[tuple[str, str | None], dict[str, int]] = {}
+_timing_snapshots: dict[tuple[str, Hashable], dict[str, int]] = {}
 
 
 def _hash_object_timing(s: ObjectState) -> int:
@@ -1533,12 +1534,12 @@ def _hash_object_state(s: ObjectState) -> int:
 
 def compute_states_delta(
     board_name: str,
-    auth_user: str | None,
+    group: Hashable,
     current: list[ObjectState],
     *,
     force_full: bool = False,
 ) -> tuple[list[ObjectState], list[str], bool, list[ObjectTiming]]:
-    """Diff `current` against the previous snapshot for (board, auth_user).
+    """Diff `current` against the previous snapshot for (board, group).
 
     Returns ``(states_to_send, removed_ids, full, timing)``:
     - ``states_to_send``: full list when ``full=True``; else only added or changed entries
@@ -1551,7 +1552,7 @@ def compute_states_delta(
     Side effect: stores the new state and timing hashes so the next call diffs
     against this.
     """
-    key = (board_name, auth_user)
+    key = (board_name, group)
     prev = _state_snapshots.get(key)
     prev_timing = _timing_snapshots.get(key)
     new_hashes = {s.object_id: _hash_object_state(s) for s in current}
@@ -1586,9 +1587,9 @@ def compute_states_delta(
     return to_send, removed, False, timing
 
 
-# path -> (field_sig, child_paths) per (board, auth_user); the diff source for
+# path -> (field_sig, child_paths) per (board, group); the diff source for
 # folder-tree deltas (only changed nodes travel, not the whole tree each tick).
-_folder_tree_snapshots: dict[tuple[str, str | None], dict[str, tuple[int, tuple[str, ...]]]] = {}
+_folder_tree_snapshots: dict[tuple[str, Hashable], dict[str, tuple[int, tuple[str, ...]]]] = {}
 
 
 def _ft_field_sig(node: FolderTreeNode) -> int:
@@ -1636,9 +1637,9 @@ def _ft_patch(node: FolderTreeNode, include_order: bool) -> FolderTreeNodePatch:
 
 
 def compute_folder_tree_delta(
-    board_name: str, auth_user: str | None, tree: FolderTreeNode | None
+    board_name: str, group: Hashable, tree: FolderTreeNode | None
 ) -> FolderTreeDelta:
-    """Diff a folder tree against the last snapshot for (board, auth_user).
+    """Diff a folder tree against the last snapshot for (board, group).
 
     Returns ``full`` (whole tree) on the first tick or any structural change
     (a node added/removed/moved — all change the set of paths); otherwise only
@@ -1646,7 +1647,7 @@ def compute_folder_tree_delta(
     :func:`compute_states_delta` is blind to the bubbled folder structure, so the
     tree carries its own delta. Side effect: stores the new snapshot.
     """
-    key = (board_name, auth_user)
+    key = (board_name, group)
     prev = _folder_tree_snapshots.get(key)
     if tree is None:
         _folder_tree_snapshots.pop(key, None)
@@ -1686,15 +1687,15 @@ def compute_folder_tree_delta(
         return FolderTreeDelta(full=False, changed=changed)
 
 
-def drop_states_snapshot(board_name: str, auth_user: str | None = None) -> None:
+def drop_states_snapshot(board_name: str, group: Hashable | None = None) -> None:
     """Forget the snapshot for a board (call when broadcast loop ends or board is deleted).
 
-    With ``auth_user=None``, drops snapshots for *all* users of the board.
+    With ``group=None``, drops snapshots for *all* users of the board.
     """
-    if auth_user is not None:
-        _state_snapshots.pop((board_name, auth_user), None)
-        _timing_snapshots.pop((board_name, auth_user), None)
-        _folder_tree_snapshots.pop((board_name, auth_user), None)
+    if group is not None:
+        _state_snapshots.pop((board_name, group), None)
+        _timing_snapshots.pop((board_name, group), None)
+        _folder_tree_snapshots.pop((board_name, group), None)
         return
     drop_board_snapshots(_state_snapshots, board_name)
     drop_board_snapshots(_timing_snapshots, board_name)

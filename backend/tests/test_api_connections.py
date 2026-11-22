@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.api.v1 import connections as connections_api
 from app.api.v1.connections import _parse_metric_names
+from app.connections.base import UNSCOPED, MonitoringScope
 from app.schemas.state import ServicesSummary
 from app.services import connection_service, state_service
 
@@ -561,34 +564,35 @@ async def test_topology_top_k_zero_skips_bulk_fetch(
         assert n["services"] == []
 
 
-def _attach_with_auth_user(mock_connection: MagicMock) -> MagicMock:
-    """Wire an async-context-manager ``with_auth_user`` onto a mock connection.
+def _attach_scope_recorder(mock_connection: MagicMock) -> MagicMock:
+    """Wire an async-context-manager ``with_monitoring_scope`` onto a mock connection.
 
     The mock returned can be inspected via ``.assert_called_with(...)`` on the
-    returned MagicMock to verify which auth-user the endpoint passes.
+    returned MagicMock to verify which scope the endpoint passes.
     """
     ctx = MagicMock()
     ctx.__aenter__ = AsyncMock(return_value=None)
     ctx.__aexit__ = AsyncMock(return_value=None)
     holder = MagicMock(return_value=ctx)
-    mock_connection.with_auth_user = holder
+    mock_connection.with_monitoring_scope = holder
     return holder
 
 
 @pytest.mark.asyncio
 async def test_topology_scopes_to_caller_auth_user(
-    client, regular_user, mock_connection, monkeypatch
+    client, regular_user, mock_connection, monkeypatch, login
 ):
-    """Non-admin caller's contact-group filter must be applied via ``with_auth_user``."""
+    """Non-admin caller's contact-group filter must be applied via ``with_monitoring_scope``."""
     monkeypatch.setitem(state_service._connections, "live_topo_auth", mock_connection)
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", "/tmp/dummy")  # nosec B108
+    monkeypatch.setattr("app.integrations.checkmk.user_profile", lambda _n: {"roles": ["user"]})
     # Disable the see_all bypass so the regular user actually gets scoped.
     monkeypatch.setattr(
-        "app.api.v1.deps.cmk_integration.check_checkmk_permission",
+        "app.api.v1.deps.cmk_integration.profile_has_permission",
         lambda *_a, **_k: False,
     )
     mock_connection.get_topology.return_value = [_topology_row("h1")]
-    holder = _attach_with_auth_user(mock_connection)
+    holder = _attach_scope_recorder(mock_connection)
 
     login = await client.post(
         "/api/v1/auth/login", json={"username": "regular", "password": "secret"}
@@ -600,41 +604,45 @@ async def test_topology_scopes_to_caller_auth_user(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert response.status_code == 200
-    holder.assert_called_once_with(regular_user.name)
+    holder.assert_called_once_with(MonitoringScope(auth_user=regular_user.name))
 
 
 @pytest.mark.asyncio
-async def test_topology_admin_bypasses_auth_user_scope(
-    client, admin_token, mock_connection, monkeypatch
+async def test_topology_admin_sees_every_contacts_hosts(
+    client, admin_token, mock_connection, monkeypatch, login
 ):
-    """Admins must NOT be wrapped in ``with_auth_user`` — they see everything."""
+    """Admins run unscoped — they see everything."""
     monkeypatch.setitem(state_service._connections, "live_topo_admin", mock_connection)
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", "/tmp/dummy")  # nosec B108
+    monkeypatch.setattr("app.integrations.checkmk.user_profile", lambda _n: {"roles": ["user"]})
+    admin_token = await login("admin")
     mock_connection.get_topology.return_value = [_topology_row("h1")]
-    holder = _attach_with_auth_user(mock_connection)
+    holder = _attach_scope_recorder(mock_connection)
 
     response = await client.get(
         "/api/v1/connections/live_topo_admin/topology",
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    holder.assert_not_called()
+    holder.assert_called_once_with(UNSCOPED)
 
 
 @pytest.mark.asyncio
 async def test_topology_cache_isolated_per_auth_user(
-    client, admin_token, regular_user, mock_connection, monkeypatch
+    client, admin_token, regular_user, mock_connection, monkeypatch, login
 ):
     """Cache must not let a non-admin's restricted view leak into an admin's
     response (or vice versa) — the cache key includes auth_user."""
     monkeypatch.setitem(state_service._connections, "live_topo_iso", mock_connection)
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", "/tmp/dummy")  # nosec B108
+    monkeypatch.setattr("app.integrations.checkmk.user_profile", lambda _n: {"roles": ["user"]})
+    admin_token = await login("admin")
     monkeypatch.setattr(
-        "app.api.v1.deps.cmk_integration.check_checkmk_permission",
+        "app.api.v1.deps.cmk_integration.profile_has_permission",
         lambda *_a, **_k: False,
     )
     mock_connection.get_topology.return_value = [_topology_row("h1")]
-    _attach_with_auth_user(mock_connection)
+    _attach_scope_recorder(mock_connection)
 
     login = await client.post(
         "/api/v1/auth/login", json={"username": "regular", "password": "secret"}
@@ -657,18 +665,19 @@ async def test_topology_cache_isolated_per_auth_user(
 
 @pytest.mark.asyncio
 async def test_object_details_scopes_to_caller_auth_user(
-    client, regular_user, mock_connection, monkeypatch
+    client, regular_user, mock_connection, monkeypatch, login
 ):
-    """A non-admin reading object-details must be wrapped in ``with_auth_user``
+    """A non-admin reading object-details must be wrapped in ``with_monitoring_scope``
     so they can't read hosts outside their contact groups."""
     monkeypatch.setitem(state_service._connections, "live_det_auth", mock_connection)
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", "/tmp/dummy")  # nosec B108
+    monkeypatch.setattr("app.integrations.checkmk.user_profile", lambda _n: {"roles": ["user"]})
     monkeypatch.setattr(
-        "app.api.v1.deps.cmk_integration.check_checkmk_permission",
+        "app.api.v1.deps.cmk_integration.profile_has_permission",
         lambda *_a, **_k: False,
     )
     mock_connection.get_host_details = AsyncMock(return_value=None)
-    holder = _attach_with_auth_user(mock_connection)
+    holder = _attach_scope_recorder(mock_connection)
 
     login = await client.post(
         "/api/v1/auth/login", json={"username": "regular", "password": "secret"}
@@ -681,18 +690,20 @@ async def test_object_details_scopes_to_caller_auth_user(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 200
-    holder.assert_called_once_with(regular_user.name)
+    holder.assert_called_once_with(MonitoringScope(auth_user=regular_user.name))
 
 
 @pytest.mark.asyncio
-async def test_object_details_admin_bypasses_auth_user_scope(
-    client, admin_token, mock_connection, monkeypatch
+async def test_object_details_admin_sees_every_contacts_hosts(
+    client, admin_token, mock_connection, monkeypatch, login
 ):
     """Admins must NOT be scoped — they see everything."""
     monkeypatch.setitem(state_service._connections, "live_det_admin", mock_connection)
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", "/tmp/dummy")  # nosec B108
+    monkeypatch.setattr("app.integrations.checkmk.user_profile", lambda _n: {"roles": ["user"]})
+    admin_token = await login("admin")
     mock_connection.get_host_details = AsyncMock(return_value=None)
-    holder = _attach_with_auth_user(mock_connection)
+    holder = _attach_scope_recorder(mock_connection)
 
     resp = await client.get(
         "/api/v1/connections/live_det_admin/object-details",
@@ -700,7 +711,7 @@ async def test_object_details_admin_bypasses_auth_user_scope(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    holder.assert_not_called()
+    holder.assert_called_once_with(UNSCOPED)
 
 
 # ---------------------------------------------------------------------------
@@ -762,19 +773,20 @@ async def test_group_members_unknown_connection(client, admin_token):
 
 @pytest.mark.asyncio
 async def test_group_members_admin_bypasses_authuser_filter(
-    client, admin_token, mock_connection, monkeypatch
+    client, admin_token, mock_connection, monkeypatch, login
 ):
     """Admins / see_all users must see every member, not the authuser-scoped subset.
 
-    Regression: passing ``user.name`` straight to ``with_auth_user`` clipped
-    the response to 0 rows when cmkadmin wasn't an explicit contact on any
-    host. ``resolve_auth_user`` returns ``None`` for admins so the scope is
-    skipped — this test pins that behaviour.
+    Regression: scoping an admin to ``user.name`` clipped the response to 0
+    rows when cmkadmin wasn't an explicit contact on any host. An admin's
+    scope has no AuthUser — this test pins that behaviour.
     """
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", "/tmp/dummy")  # nosec B108
-    _attach_with_auth_user(mock_connection)
+    monkeypatch.setattr("app.integrations.checkmk.user_profile", lambda _n: {"roles": ["user"]})
+    admin_token = await login("admin")
+    _attach_scope_recorder(mock_connection)
     mock_connection.get_group_member_states = AsyncMock(
         return_value=[{"host": "srv1", "service": "", "state": "UP", "output": ""}]
     )
@@ -786,23 +798,24 @@ async def test_group_members_admin_bypasses_authuser_filter(
     )
     assert resp.status_code == 200
     assert len(resp.json()) == 1
-    # with_auth_user must NOT have been entered for an admin caller.
-    assert mock_connection.with_auth_user.call_count == 0
+    # An admin caller sees every contact's objects.
+    mock_connection.with_monitoring_scope.assert_called_once_with(UNSCOPED)
 
 
 @pytest.mark.asyncio
 async def test_group_members_non_admin_uses_authuser_filter(
-    client, regular_user, mock_connection, monkeypatch
+    client, regular_user, mock_connection, monkeypatch, login
 ):
     """Non-admin users keep the AuthUser scope (CMK-side contact-group filter)."""
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", "/tmp/dummy")  # nosec B108
+    monkeypatch.setattr("app.integrations.checkmk.user_profile", lambda _n: {"roles": ["user"]})
     monkeypatch.setattr(
-        "app.api.v1.deps.cmk_integration.check_checkmk_permission",
+        "app.api.v1.deps.cmk_integration.profile_has_permission",
         lambda *_a, **_k: False,
     )
-    _attach_with_auth_user(mock_connection)
+    _attach_scope_recorder(mock_connection)
     mock_connection.get_group_member_states = AsyncMock(return_value=[])
     monkeypatch.setitem(state_service._connections, "live_user", mock_connection)
 
@@ -817,7 +830,9 @@ async def test_group_members_non_admin_uses_authuser_filter(
     )
     assert resp.status_code == 200
     # AuthUser scope IS active for a regular user.
-    assert mock_connection.with_auth_user.call_count == 1
+    mock_connection.with_monitoring_scope.assert_called_once_with(
+        MonitoringScope(auth_user="regular")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -835,11 +850,15 @@ class _CommandConn:
     async def send_command(self, command: str, site_id: str | None = None) -> None:
         self.sent.append((command, site_id))
 
-    async def host_visible(self, hostname: str) -> bool:
-        return self._visible
+    @asynccontextmanager
+    async def with_monitoring_scope(self, scope: MonitoringScope) -> AsyncIterator[None]:
+        yield
 
-    async def service_visible(self, host: str, service: str) -> bool:
-        return self._visible
+    async def host_visible(self, hostname: str, site_id: str | None = None) -> bool:
+        return self._visible and site_id in (None, "central")
+
+    async def service_visible(self, host: str, service: str, site_id: str | None = None) -> bool:
+        return self._visible and site_id in (None, "central")
 
 
 @pytest.mark.asyncio
@@ -849,6 +868,21 @@ async def test_host_action_rejected_when_target_not_visible(client, admin_token,
     resp = await client.post(
         "/api/v1/connections/live_cmd/host-action",
         json={"action": "acknowledge", "host_name": "h1", "comment": "x"},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 404
+    assert conn.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_command_to_a_site_outside_the_users_sites_is_refused(
+    client, admin_token, monkeypatch
+):
+    conn = _CommandConn(visible=True)
+    monkeypatch.setitem(state_service._connections, "live_cmd_site", conn)
+    resp = await client.post(
+        "/api/v1/connections/live_cmd_site/host-action",
+        json={"action": "acknowledge", "host_name": "h1", "comment": "x", "site_id": "remote"},
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 404

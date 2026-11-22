@@ -271,6 +271,28 @@ def check_checkmk_permission(username: str, perm_name: str) -> bool:
     return _has_permission(user_data, _load_roles(), perm_name)
 
 
+def user_profile(username: str) -> dict[str, object]:
+    """The Checkmk profile of *username*, to ask several things of at once."""
+    return load_user(username) if available else _load_user_fallback(username)
+
+
+def profile_has_permission(profile: dict[str, object], perm_name: str) -> bool:
+    return _has_permission(profile, _load_roles(), perm_name)
+
+
+def authorized_sites(profile: dict[str, object]) -> frozenset[str] | None:
+    """The sites the GUI asks for the user ("Monitored sites"), None for all.
+
+    A value Checkmk would not write means no site rather than every site.
+    """
+    sites = profile.get("authorized_sites")
+    if sites is None:
+        return None
+    if isinstance(sites, list | tuple | set | frozenset):
+        return frozenset(s for s in sites if isinstance(s, str))
+    return frozenset()
+
+
 def resolve_folder_scope(username: str, is_admin: bool) -> FolderScope:
     """The SETUP-folder read visibility for a user (see :class:`FolderScope`).
 
@@ -499,7 +521,7 @@ def cmk_bi_get_aggregations_states(
 
     Synchronous — callers wrap with asyncio.to_thread(). Per-user permissions
     are honoured because *query_callback* (OrbVis' Livestatus query) injects
-    ``AuthUser:`` into every LQL query when run inside ``with_auth_user(...)``.
+    ``AuthUser:`` into every LQL query when run inside ``with_monitoring_scope(...)``.
     """
     if not cmk_bi_available() or not aggregation_names:
         return {}

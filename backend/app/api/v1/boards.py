@@ -19,6 +19,7 @@ from app.api.v1.deps import (
     get_current_user,
     require_admin,
     require_create_board,
+    resolve_monitoring_scope,
 )
 from app.api.v1.types import BoardName
 from app.core.database import get_db
@@ -286,7 +287,10 @@ async def get_auto_objects(
     connection = state_service.get_connection(cfg.connection_id)
     if connection is None:
         return []
-    inflated = await state_service.inflate_auto_objects(cfg, connection)
+    async with connection.with_monitoring_scope(
+        resolve_monitoring_scope(current_user.name, current_user.is_admin)
+    ):
+        inflated = await state_service.inflate_auto_objects(cfg, connection)
     persisted_ids = {o.id for o in cfg.objects}
     return [o for o in inflated if o.id not in persisted_ids]
 

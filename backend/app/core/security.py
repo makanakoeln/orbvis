@@ -1,5 +1,6 @@
 """JWT and password hashing utilities."""
 
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from threading import Lock
 from uuid import uuid4
@@ -49,7 +50,11 @@ def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-def create_access_token(subject: str | int, expires_delta: timedelta | None = None) -> str:
+def create_access_token(
+    subject: str | int,
+    expires_delta: timedelta | None = None,
+    claims: Mapping[str, object] | None = None,
+) -> str:
     if expires_delta is None:
         # Late import to avoid a security ↔ settings_service ↔ schemas cycle.
         from app.services import settings_service
@@ -58,13 +63,24 @@ def create_access_token(subject: str | int, expires_delta: timedelta | None = No
             minutes=settings_service.get_effective_access_token_expire_minutes()
         )
     expire = datetime.now(UTC) + expires_delta
-    payload = {"sub": str(subject), "exp": expire, "type": "access", "jti": uuid4().hex}
-    return _jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
+    return _encode(subject, expire, "access", claims)
 
 
-def create_refresh_token(subject: str | int) -> str:
+def create_refresh_token(subject: str | int, claims: Mapping[str, object] | None = None) -> str:
     expire = datetime.now(UTC) + timedelta(days=settings.refresh_token_expire_days)
-    payload = {"sub": str(subject), "exp": expire, "type": "refresh", "jti": uuid4().hex}
+    return _encode(subject, expire, "refresh", claims)
+
+
+def _encode(
+    subject: str | int, expire: datetime, kind: str, claims: Mapping[str, object] | None
+) -> str:
+    payload = {
+        **(claims or {}),
+        "sub": str(subject),
+        "exp": expire,
+        "type": kind,
+        "jti": uuid4().hex,
+    }
     return _jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 
@@ -75,10 +91,8 @@ def create_refresh_token(subject: str | int) -> str:
 STREAM_TICKET_TTL = timedelta(minutes=5)
 
 
-def create_stream_ticket(subject: str | int) -> str:
-    expire = datetime.now(UTC) + STREAM_TICKET_TTL
-    payload = {"sub": str(subject), "exp": expire, "type": "stream", "jti": uuid4().hex}
-    return _jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
+def create_stream_ticket(subject: str | int, claims: Mapping[str, object] | None = None) -> str:
+    return _encode(subject, datetime.now(UTC) + STREAM_TICKET_TTL, "stream", claims)
 
 
 def decode_token(token: str) -> dict[str, object]:

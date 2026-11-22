@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.connections.base import UNSCOPED, MonitoringScope
 from app.core.config import settings
 from app.core.database import get_db
 from app.integrations import checkmk as cmk_integration
@@ -138,20 +140,40 @@ def can_view_board(user: User, board_name: str) -> bool:
     return _check_board_permission(user, board_name, "view")
 
 
-def resolve_auth_user(username: str, is_admin: bool) -> str | None:
-    """Username to pass as Livestatus AuthUser, or None for unrestricted access.
+# Checkmk answers who may see what from files read per user; within a few
+# seconds a user's polling requests and stream joins ask the same.
+_SCOPE_RECHECK_SECONDS = 10.0
+_SCOPE_CACHE_LIMIT = 4096
+_scope_cache: dict[tuple[str, bool], tuple[float, MonitoringScope]] = {}
 
-    Admins and users with CMK ``general.see_all`` bypass contact-group filtering.
-    Outside Checkmk integrations there is no AuthUser concept, so this returns
-    None unconditionally.
+
+def resolve_monitoring_scope(username: str, is_admin: bool) -> MonitoringScope:
+    """What the monitoring shows *username*, as the Checkmk GUI scopes it.
+
+    Admins and users with ``general.see_all`` see the hosts and services of
+    every contact; everyone sees only their monitored sites. Outside Checkmk
+    there is neither, so nothing is scoped.
     """
     if not settings.checkmk_omd_root:
-        return None
-    if is_admin:
-        return None
-    if cmk_integration.check_checkmk_permission(username, "general.see_all"):
-        return None
-    return username
+        return UNSCOPED
+    now = time.monotonic()
+    cached = _scope_cache.get((username, is_admin))
+    if cached is not None and cached[0] > now:
+        return cached[1]
+    profile = cmk_integration.user_profile(username)
+    see_all = is_admin or cmk_integration.profile_has_permission(profile, "general.see_all")
+    scope = MonitoringScope(
+        auth_user=None if see_all else username,
+        # A profile that could not be read names no site, not every site.
+        sites=cmk_integration.authorized_sites(profile) if profile or is_admin else frozenset(),
+    )
+    if not profile:
+        # Asked again next time: the file may just have been rewritten.
+        return scope
+    if len(_scope_cache) >= _SCOPE_CACHE_LIMIT:
+        _scope_cache.clear()
+    _scope_cache[(username, is_admin)] = (now + _SCOPE_RECHECK_SECONDS, scope)
+    return scope
 
 
 def can_view_board_by_name(username: str, board_name: str) -> bool:

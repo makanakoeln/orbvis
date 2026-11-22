@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 from datetime import UTC, datetime, timedelta
@@ -35,14 +36,17 @@ from app.schemas.auth import LoginRequest, RefreshRequest, StreamTicketResponse,
 from app.schemas.user import UserRead
 from app.services.auth_service import (
     authenticate_user,
+    carried_checkmk_claims,
+    checkmk_claims_valid,
     checkmk_cookie_needs_two_factor,
+    checkmk_token_claims,
     create_tokens,
     get_cmk_language,
     get_cmk_theme,
     get_or_create_sso_user,
     get_user_by_id,
     user_has_two_factor_enabled,
-    validate_checkmk_cookie,
+    validate_checkmk_session,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,7 +94,7 @@ async def login(
             "Please sign in through Checkmk.",
         )
     logger.debug("login: success for user %r", user.name)
-    return create_tokens(user)
+    return create_tokens(user, await asyncio.to_thread(checkmk_token_claims, user.name))
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -118,6 +122,8 @@ async def refresh_token(
     user = await get_user_by_id(db, user_id)
     if user is None or not user.is_active:
         raise credentials_exception
+    if not await asyncio.to_thread(checkmk_claims_valid, user.name, payload):
+        raise credentials_exception
 
     if jti:
         expiry = (
@@ -128,9 +134,10 @@ async def refresh_token(
         blocklist_token(jti, expiry)
 
     logger.debug("refresh: rotated tokens for user %r (jti=%s)", user.name, jti)
+    claims = carried_checkmk_claims(payload)
     return TokenResponse(
-        access_token=create_access_token(user.user_id),
-        refresh_token=create_refresh_token(user.user_id),
+        access_token=create_access_token(user.user_id, claims=claims),
+        refresh_token=create_refresh_token(user.user_id, claims=claims),
     )
 
 
@@ -156,6 +163,7 @@ async def sso_login(request: Request, db: sqlite3.Connection = Depends(get_db)) 
     site = settings.checkmk_site
     cookie_name = f"auth_{site}" if site else None
     username: str | None = None
+    session_id: str | None = None
     cookie_value: str | None = None
 
     if not cookie_name:
@@ -169,7 +177,9 @@ async def sso_login(request: Request, db: sqlite3.Connection = Depends(get_db)) 
                 list(request.cookies.keys()),
             )
         else:
-            username = validate_checkmk_cookie(cookie_value)
+            session = validate_checkmk_session(cookie_value)
+            if session is not None:
+                username, session_id = session
 
     if not username:
         # Distinguish "logged into Checkmk but 2FA pending" from "no session":
@@ -185,11 +195,13 @@ async def sso_login(request: Request, db: sqlite3.Connection = Depends(get_db)) 
     logger.debug("SSO: login successful for user %r", username)
 
     user = await get_or_create_sso_user(db, username)
-    return create_tokens(user)
+    claims = await asyncio.to_thread(checkmk_token_claims, username, session_id)
+    return create_tokens(user, claims)
 
 
 @router.post("/stream-ticket", response_model=StreamTicketResponse)
 async def issue_stream_ticket(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer),
     current_user: User = Depends(get_current_user),
 ) -> StreamTicketResponse:
     """Issue a short-lived ticket for URL-borne auth (SSE / tile fetches).
@@ -199,7 +211,10 @@ async def issue_stream_ticket(
     The ticket bounds that exposure to minutes.
     """
     return StreamTicketResponse(
-        ticket=create_stream_ticket(current_user.user_id),
+        ticket=create_stream_ticket(
+            current_user.user_id,
+            claims=carried_checkmk_claims(decode_token(credentials.credentials)),
+        ),
         expires_in=int(STREAM_TICKET_TTL.total_seconds()),
     )
 

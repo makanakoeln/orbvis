@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.connections.base import MonitoringScope
 from app.connections.livestatus import _aggregations_to_object_states, _hierarchy_to_node
 from app.schemas.board import AggregationNode, BoardConfig, BoardObject, StaticView
 from app.services import state_service
@@ -135,7 +136,7 @@ async def test_state_service_attaches_tree_when_expand_depth_set(mock_connection
     mock_connection.get_aggregation_tree = AsyncMock(return_value=tree)
     monkeypatch.setattr(state_service, "_connections", {"mock": mock_connection})
 
-    result = await state_service.get_board_states(cfg, auth_user=None)
+    result = await state_service.get_board_states(cfg)
     assert len(result.states) == 1
     assert result.states[0].tree is not None
     assert result.states[0].tree.name == "Host localhost"
@@ -154,7 +155,7 @@ async def test_state_service_attaches_tree_when_expand_depth_zero(mock_connectio
     mock_connection.get_aggregation_tree = AsyncMock(return_value=tree)
     monkeypatch.setattr(state_service, "_connections", {"mock": mock_connection})
 
-    result = await state_service.get_board_states(cfg, auth_user=None)
+    result = await state_service.get_board_states(cfg)
     assert result.states[0].tree is not None
     mock_connection.get_aggregation_tree.assert_awaited_once_with("Host localhost", 10)
 
@@ -180,7 +181,7 @@ async def test_state_service_dedupes_tree_fetches(mock_connection, monkeypatch):
     )
     monkeypatch.setattr(state_service, "_connections", {"mock": mock_connection})
 
-    await state_service.get_board_states(cfg, auth_user=None)
+    await state_service.get_board_states(cfg)
     # Two distinct (id, depth) pairs even though "A" appears twice.
     assert mock_connection.get_aggregation_tree.await_count == 2
 
@@ -192,8 +193,9 @@ class _FakeBiConnection:
         self.auth_users: list[str] = []
 
     @asynccontextmanager
-    async def with_auth_user(self, username: str):
-        self.auth_users.append(username)
+    async def with_monitoring_scope(self, scope: MonitoringScope):
+        if scope.auth_user is not None:
+            self.auth_users.append(scope.auth_user)
         yield
 
     async def list_aggregations(self):
@@ -209,17 +211,19 @@ class _FakeBiConnection:
 def _cmk_mode(monkeypatch, *, see_all: bool):
     monkeypatch.setattr("app.api.v1.deps.settings.checkmk_omd_root", "/omd/sites/test")
     monkeypatch.setattr(
-        "app.api.v1.deps.cmk_integration.check_checkmk_permission",
+        "app.api.v1.deps.cmk_integration.profile_has_permission",
         lambda username, perm: see_all,
     )
 
 
 @pytest.mark.asyncio
-async def test_aggregations_endpoint_unscoped_for_admin(client, admin_token, monkeypatch):
+async def test_aggregations_endpoint_unscoped_for_admin(client, admin_token, monkeypatch, login):
     """Admins are usually no livestatus contacts — a raw AuthUser would scope
     every BI query to zero hosts AND poison the site-global structure cache.
-    resolve_auth_user must keep them unscoped (regression: with_auth(user.name))."""
+    Their scope must have no AuthUser (regression: scoping to user.name)."""
     _cmk_mode(monkeypatch, see_all=False)
+    monkeypatch.setattr("app.integrations.checkmk.user_profile", lambda _n: {"roles": ["user"]})
+    admin_token = await login("admin")
     fake = _FakeBiConnection()
     monkeypatch.setattr("app.api.v1.connections.get_connection", lambda cid: fake)
 
@@ -240,9 +244,11 @@ async def test_aggregations_endpoint_unscoped_for_admin(client, admin_token, mon
 
 @pytest.mark.asyncio
 async def test_aggregations_endpoint_scoped_for_regular_user(
-    client, regular_token, regular_user, monkeypatch
+    client, regular_token, regular_user, monkeypatch, login
 ):
     _cmk_mode(monkeypatch, see_all=False)
+    monkeypatch.setattr("app.integrations.checkmk.user_profile", lambda _n: {"roles": ["user"]})
+    regular_token = await login("regular")
     fake = _FakeBiConnection()
     monkeypatch.setattr("app.api.v1.connections.get_connection", lambda cid: fake)
 
@@ -263,9 +269,11 @@ async def test_aggregations_endpoint_scoped_for_regular_user(
 
 @pytest.mark.asyncio
 async def test_aggregations_endpoint_unscoped_for_see_all_user(
-    client, regular_token, regular_user, monkeypatch
+    client, regular_token, regular_user, monkeypatch, login
 ):
     _cmk_mode(monkeypatch, see_all=True)
+    monkeypatch.setattr("app.integrations.checkmk.user_profile", lambda _n: {"roles": ["user"]})
+    regular_token = await login("regular")
     fake = _FakeBiConnection()
     monkeypatch.setattr("app.api.v1.connections.get_connection", lambda cid: fake)
 

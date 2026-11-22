@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from unittest.mock import AsyncMock
 
 import pytest
 
+from app.connections.base import UNSCOPED
 from app.schemas.board import BoardConfig, BoardObject, RadarView, StaticView
 from app.schemas.presentation import DataElement, PresentationView, ShapeElement
 from app.schemas.state import FolderTreeNode, ObjectState
@@ -770,7 +772,7 @@ async def test_fetch_topology_passes_flow_view_filter(mock_connection, monkeypat
         connection_id="live_1",
         view=FlowView(root="core-router-01", child_layers=2, parent_layers=1),
     )
-    await states_api._fetch_topology_for_user(cfg, auth_user=None)
+    await states_api._fetch_topology_for_user(cfg, UNSCOPED)
 
     assert captured["root"] == "core-router-01"
     assert captured["child_layers"] == 2
@@ -1054,6 +1056,7 @@ async def test_folder_host_services_endpoint_sorts_by_severity(client, admin_tok
     monkeypatch.setattr(board_service, "get_board", lambda name: board if name == "ft" else None)
 
     conn = AsyncMock()
+    conn.with_monitoring_scope = lambda _scope: nullcontext()
     conn.get_host_services = AsyncMock(
         return_value=[
             ServiceRow(name="CPU", state="OK", output="all good"),

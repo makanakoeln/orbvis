@@ -15,27 +15,23 @@ from types import FrameType
 import pytest
 
 from app import main
-from app.api.v1.states import _folder_tree_group_key
+from app.connections.base import UNSCOPED, MonitoringScope
 from app.core.sse import Subscriber, SubscriptionManager
 from app.integrations.checkmk import FolderScope
+
+ALICE = MonitoringScope(auth_user="alice")
 
 
 class TestSubscribeUnsubscribe:
     def test_subscribe_tracks_and_counts(self) -> None:
         mgr = SubscriptionManager()
-        sub = mgr.subscribe("board1", "alice")
+        sub = mgr.subscribe("board1", ALICE, viewer="alice")
         assert mgr.get_subscriber_count("board1") == 1
-        # group_key defaults to auth_user when not given explicitly.
-        assert sub.group_key == "alice"
-
-    def test_explicit_group_key_is_kept(self) -> None:
-        mgr = SubscriptionManager()
-        sub = mgr.subscribe("board1", None, group_key="admin-folderscope")
-        assert sub.group_key == "admin-folderscope"
+        assert sub.group_key(by_viewer=True) == (ALICE, None, "alice")
 
     def test_unsubscribe_removes_and_drops_empty_board(self) -> None:
         mgr = SubscriptionManager()
-        sub = mgr.subscribe("board1", "alice")
+        sub = mgr.subscribe("board1", ALICE)
         mgr.unsubscribe("board1", sub)
         assert mgr.get_subscriber_count("board1") == 0
         # Board key removed entirely once the last subscriber leaves.
@@ -43,28 +39,38 @@ class TestSubscribeUnsubscribe:
 
     def test_unsubscribe_unknown_is_noop(self) -> None:
         mgr = SubscriptionManager()
-        mgr.unsubscribe("ghost", Subscriber(auth_user="x"))
+        mgr.unsubscribe("ghost", Subscriber())
         assert mgr.get_subscriber_count("ghost") == 0
 
 
 class TestGroupedSubscribers:
-    def test_same_auth_user_different_group_key_split(self) -> None:
-        # Foldertree board: admin and a see-all guest share auth_user None but
-        # render differently, so distinct group_keys keep them in separate groups.
+    def test_same_scope_different_folder_scope_split(self) -> None:
+        # Foldertree board: admin and a see-all guest share the monitoring scope
+        # but render differently, so their folder scopes keep them apart.
         mgr = SubscriptionManager()
-        mgr.subscribe("board1", None, group_key="admin")
-        mgr.subscribe("board1", None, group_key="guest")
+        mgr.subscribe("board1", UNSCOPED, folder_scope=FolderScope(see_all=True))
+        mgr.subscribe(
+            "board1", UNSCOPED, folder_scope=FolderScope(see_all=False, groups=frozenset({"g"}))
+        )
         groups = mgr.get_subscribers_grouped("board1")
-        assert set(groups) == {"admin", "guest"}
+        assert len(groups) == 2
         assert all(len(v) == 1 for v in groups.values())
 
-    def test_same_group_key_shares_one_group(self) -> None:
+    def test_see_all_users_on_other_sites_split(self) -> None:
         mgr = SubscriptionManager()
-        mgr.subscribe("board1", "user1")
-        mgr.subscribe("board1", "user1")
+        mgr.subscribe("board1", MonitoringScope(sites=frozenset({"a"})), viewer="guest")
+        mgr.subscribe("board1", MonitoringScope(sites=frozenset({"b"})), viewer="guest")
+        mgr.subscribe("board1", MonitoringScope(sites=frozenset({"b"})), viewer="other")
+        assert len(mgr.get_subscribers_grouped("board1")) == 2
+        # Only a board showing other boards depends on who may view those.
+        assert len(mgr.get_subscribers_grouped("board1", by_viewer=True)) == 3
+
+    def test_same_scope_shares_one_group(self) -> None:
+        mgr = SubscriptionManager()
+        mgr.subscribe("board1", ALICE, viewer="alice")
+        mgr.subscribe("board1", ALICE, viewer="alice")
         groups = mgr.get_subscribers_grouped("board1")
-        assert set(groups) == {"user1"}
-        assert len(groups["user1"]) == 2
+        assert [len(v) for v in groups.values()] == [2]
 
     def test_empty_board_yields_no_groups(self) -> None:
         assert SubscriptionManager().get_subscribers_grouped("none") == {}
@@ -73,8 +79,8 @@ class TestGroupedSubscribers:
 class TestPush:
     def test_delivers_message_to_each_target(self) -> None:
         mgr = SubscriptionManager()
-        a = mgr.subscribe("board1", "a")
-        b = mgr.subscribe("board1", "b")
+        a = mgr.subscribe("board1", MonitoringScope(auth_user="a"))
+        b = mgr.subscribe("board1", MonitoringScope(auth_user="b"))
         mgr.push("board1", [a, b], "data: x\n\n")
         assert a.queue.get_nowait() == "data: x\n\n"
         assert b.queue.get_nowait() == "data: x\n\n"
@@ -82,7 +88,7 @@ class TestPush:
     def test_full_queue_drops_oldest(self) -> None:
         # A slow client whose queue is full must lose the OLDEST payload, not
         # block the broadcast loop, and still receive the newest one.
-        sub = Subscriber(auth_user="slow", queue=asyncio.Queue(maxsize=1))
+        sub = Subscriber(queue=asyncio.Queue(maxsize=1))
         sub.queue.put_nowait("old")
         mgr = SubscriptionManager()
         mgr.push("board1", [sub], "new")
@@ -93,7 +99,7 @@ class TestPush:
 class TestCloseAll:
     def test_every_stream_gets_the_end_marker(self) -> None:
         mgr = SubscriptionManager()
-        subs = [mgr.subscribe("board1", "alice"), mgr.subscribe("board2", "bob")]
+        subs = [mgr.subscribe("board1", ALICE), mgr.subscribe("board2", ALICE)]
         mgr.push("board1", [subs[0]], "pending")
         mgr.close_all()
         assert subs[0].queue.get_nowait() == "pending"
@@ -102,7 +108,7 @@ class TestCloseAll:
 
     def test_a_full_queue_still_gets_the_end_marker(self) -> None:
         mgr = SubscriptionManager()
-        sub = mgr.subscribe("board1", "alice")
+        sub = mgr.subscribe("board1", ALICE)
         while not sub.queue.full():
             sub.queue.put_nowait("x")
         mgr.close_all()
@@ -137,8 +143,3 @@ class TestEndStreamsOnExit:
 
         main._end_streams_on_exit()
         assert installed == []
-
-
-def test_a_see_all_user_shares_no_folder_tree_with_a_user_named_none() -> None:
-    scope = FolderScope(see_all=False, groups=frozenset({"ops"}))
-    assert _folder_tree_group_key(None, scope) != _folder_tree_group_key("None", scope)

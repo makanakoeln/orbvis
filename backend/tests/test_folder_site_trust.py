@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from app.connections import livestatus as ls_mod
+from app.connections.base import MonitoringScope
 from app.connections.livestatus import LivestatusConnection
 
 
@@ -74,8 +75,6 @@ async def test_single_site_never_reports_dead_sites(monkeypatch):
 async def test_replay_cache_is_auth_scoped(monkeypatch):
     """A contact-scoped user must never receive another scope's cached rows —
     the replay cache is keyed by the livestatus auth context."""
-    from app.connections.livestatus import _auth_user_ctx
-
     conn = LivestatusConnection(socket_path="/dev/null")
     conn._sites = {"central": {}, "remote": {}}
 
@@ -100,11 +99,11 @@ async def test_replay_cache_is_auth_scoped(monkeypatch):
 
     # Scoped user has no cached rows for the dead site → nothing replayed,
     # but the dead site is still reported for the banner.
-    token = _auth_user_ctx.set("scoped_user")
+    token = ls_mod._scope_ctx.set(MonitoringScope(auth_user="scoped_user"))
     try:
         data = await conn.get_folder_tree()
     finally:
-        _auth_user_ctx.reset(token)
+        ls_mod._scope_ctx.reset(token)
     assert data.dead_sites == ["remote"]
     assert {h["host_name"] for h in data.hosts} == {"c1"}
     assert not any(h.get("stale") for h in data.hosts)
@@ -164,9 +163,9 @@ async def test_services_summary_cache_is_auth_scoped(monkeypatch):
 
     monkeypatch.setattr(conn, "_query", _fake_query)
     await conn.get_services_summary(["h1"])
-    token = ls_mod._auth_user_ctx.set("scoped_user")
+    token = ls_mod._scope_ctx.set(MonitoringScope(auth_user="scoped_user"))
     try:
         await conn.get_services_summary(["h1"])
     finally:
-        ls_mod._auth_user_ctx.reset(token)
+        ls_mod._scope_ctx.reset(token)
     assert len(calls) == 2

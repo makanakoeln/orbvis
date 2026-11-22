@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import sqlite3
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Hashable
 from typing import Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -14,18 +14,19 @@ from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from starlette.types import Receive, Scope, Send
 
-from app.api.v1.connections import auth_user_scope, build_topology_response
+from app.api.v1.connections import build_topology_response
 from app.api.v1.deps import can_edit_board as _can_edit_board
 from app.api.v1.deps import can_view_board as _can_view_board
 from app.api.v1.deps import can_view_board_by_name as _can_view_board_by_name
-from app.api.v1.deps import get_current_user, resolve_auth_user
+from app.api.v1.deps import get_current_user, resolve_monitoring_scope
 from app.api.v1.types import BoardName
-from app.connections.base import ServiceMatchRow, ServiceRow
+from app.connections.base import MonitoringScope, ServiceMatchRow, ServiceRow
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.ratelimit import sse_stream_limiter, ws_connect_limiter
+from app.core.security import decode_token, is_token_blocked
 from app.core.sse import Subscriber, manager
-from app.integrations.checkmk import FolderScope, resolve_folder_scope
+from app.integrations.checkmk import resolve_folder_scope
 from app.models.user import User
 from app.schemas.board import BoardConfig, FlowView, FolderTreeView, RadarView
 from app.schemas.state import (
@@ -38,7 +39,7 @@ from app.schemas.state import (
     ObjectTiming,
 )
 from app.schemas.topology import TopologyNode
-from app.services import board_service, settings_service, state_service
+from app.services import auth_service, board_service, settings_service, state_service
 from app.services.auth_service import authenticate_url_token
 
 logger = logging.getLogger(__name__)
@@ -52,7 +53,7 @@ router = APIRouter()
 _broadcast_tasks: dict[str, asyncio.Task[None]] = {}
 # Last dead-sites list pushed per (board, subscriber-group): a federation site
 # dying/recovering must reach clients even when no node-level delta exists.
-_dead_sites_snapshots: dict[tuple[str, str | None], list[str]] = {}
+_dead_sites_snapshots: dict[tuple[str, Hashable], list[str]] = {}
 
 # Heartbeat cadence for SSE keepalives. Well below the Apache ProxyTimeout (60 s
 # default in OMD) so idle boards aren't torn down, and short because the OMD
@@ -60,9 +61,13 @@ _dead_sites_snapshots: dict[tuple[str, str | None], list[str]] = {}
 # next keepalive the dead stream holds one of the user's capped stream slots.
 _SSE_KEEPALIVE_INTERVAL = 10.0
 
+# How often an open stream asks again whether its user may still watch it the
+# way they subscribed: logged in, allowed to view the board, seeing the same.
+_STREAM_RECHECK_SECONDS = 30.0
+
 
 async def _fetch_topology_for_user(
-    cfg: BoardConfig, auth_user: str | None
+    cfg: BoardConfig, scope: MonitoringScope
 ) -> list[TopologyNode] | None:
     connection = state_service.get_connection(cfg.connection_id)
     if connection is None:
@@ -94,7 +99,7 @@ async def _fetch_topology_for_user(
         )
 
     try:
-        async with auth_user_scope(connection, auth_user):
+        async with connection.with_monitoring_scope(scope):
             return await _build()
     except Exception:
         logger.warning("topology fetch failed for board '%s'", cfg.name, exc_info=True)
@@ -135,17 +140,17 @@ def _build_states_msg(
 
 async def _push_topology_to(
     cfg: BoardConfig,
-    auth_user: str | None,
+    group_key: Hashable,
     targets: list[Subscriber],
     *,
     force_full: bool,
 ) -> None:
     if not targets:
         return
-    nodes = await _fetch_topology_for_user(cfg, auth_user)
+    nodes = await _fetch_topology_for_user(cfg, targets[0].scope)
     if nodes is None:
         return
-    delta = state_service.compute_topology_delta(cfg.name, auth_user, nodes, force_full=force_full)
+    delta = state_service.compute_topology_delta(cfg.name, group_key, nodes, force_full=force_full)
     if not (force_full or delta.added or delta.changed or delta.removed or delta.timing):
         return
     msg = json.dumps({"type": "topology_update", "map": cfg.name, "delta": delta.model_dump()})
@@ -155,11 +160,11 @@ async def _push_topology_to(
 async def _broadcast_loop(board_name: str) -> None:
     """Fetch states once per interval and push to all subscribers.
 
-    With CHECKMK_OMD_ROOT, subscribers are grouped by auth_user and each group
-    receives states filtered to its user's contact groups. Otherwise a single
-    shared query is issued.
+    With CHECKMK_OMD_ROOT, subscribers are grouped by what they may see and
+    each group receives states scoped to it. Otherwise a single shared query is
+    issued.
 
-    Delta-encoded per (board, auth_user): only added/changed states travel the
+    Delta-encoded per (board, group): only added/changed states travel the
     wire, plus object_ids that disappeared. The first tick (or after a snapshot
     is dropped) is full so newly-attached subscribers converge.
 
@@ -174,23 +179,24 @@ async def _broadcast_loop(board_name: str) -> None:
             user_count = 0
             if cfg is not None:
                 if settings.checkmk_omd_root:
-                    grouped = manager.get_subscribers_grouped(board_name)
+                    grouped = manager.get_subscribers_grouped(
+                        board_name, by_viewer=state_service.links_other_boards(cfg)
+                    )
                     user_count = len(grouped)
                     for group_key, subs in grouped.items():
                         # All subs in a group render identically; the first carries
-                        # the monitoring (auth_user) + folder (folder_scope) scopes.
-                        # Snapshots/deltas are keyed by group_key so admin and a
-                        # see-all guest on a foldertree board don't share a tree.
+                        # the monitoring, board and folder scopes. Snapshots/deltas
+                        # are keyed by group_key so admin and a see-all guest on a
+                        # foldertree board don't share a tree.
                         rep = subs[0]
-                        auth_user = rep.auth_user
                         can_view = (
-                            (lambda n, u=auth_user: _can_view_board_by_name(u, n))
-                            if auth_user is not None
+                            (lambda n, u=rep.viewer: _can_view_board_by_name(u, n))
+                            if rep.viewer is not None
                             else None
                         )
                         states = await state_service.get_board_states(
                             cfg,
-                            auth_user=auth_user,
+                            scope=rep.scope,
                             can_view_board=can_view,
                             folder_scope=rep.folder_scope,
                         )
@@ -219,7 +225,7 @@ async def _broadcast_loop(board_name: str) -> None:
                             )
                             manager.push(board_name, subs, msg)
                         if cfg.view.type == "flow":
-                            await _push_topology_to(cfg, auth_user, subs, force_full=False)
+                            await _push_topology_to(cfg, group_key, subs, force_full=False)
                 else:
                     user_count = 1
                     states = await state_service.get_board_states(cfg)
@@ -234,7 +240,11 @@ async def _broadcast_loop(board_name: str) -> None:
                         else None
                     )
                     ft_changed = ft_delta is not None and (ft_delta.full or bool(ft_delta.changed))
-                    subs = list(manager.get_subscribers_grouped(board_name).get(None, []))
+                    subs = [
+                        sub
+                        for group in manager.get_subscribers_grouped(board_name).values()
+                        for sub in group
+                    ]
                     if is_full or to_send or removed_ids or timing or ft_changed:
                         msg = _build_states_msg(
                             board_name, states, to_send, removed_ids, is_full, timing, ft_delta
@@ -342,7 +352,7 @@ async def get_board_states(
                 )
             }
         )
-    auth_user = resolve_auth_user(current_user.name, current_user.is_admin)
+    scope = resolve_monitoring_scope(current_user.name, current_user.is_admin)
     # Only foldertree boards consume folder_scope; skip the permission/contact-group
     # lookups for every other board type.
     folder_scope = (
@@ -352,7 +362,7 @@ async def get_board_states(
     )
     states = await state_service.get_board_states(
         cfg,
-        auth_user=auth_user,
+        scope=scope,
         can_view_board=lambda n: _can_view_board(current_user, n),
         folder_scope=folder_scope,
     )
@@ -388,14 +398,14 @@ async def get_folder_host_services(
     if connection is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found")
 
-    auth_user = resolve_auth_user(current_user.name, current_user.is_admin)
+    scope = resolve_monitoring_scope(current_user.name, current_user.is_admin)
     only_hard = cfg.view.only_hard_states
 
     async def _fetch() -> list[ServiceRow]:
         return await connection.get_host_services(host, only_hard=only_hard)
 
     try:
-        async with auth_user_scope(connection, auth_user):
+        async with connection.with_monitoring_scope(scope):
             rows = await _fetch()
     except Exception:
         logger.warning("folder host-services fetch failed for '%s'/%s", name, host, exc_info=True)
@@ -469,7 +479,7 @@ async def folder_service_search(
     if connection is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found")
 
-    auth_user = resolve_auth_user(current_user.name, current_user.is_admin)
+    scope = resolve_monitoring_scope(current_user.name, current_user.is_admin)
     only_hard = cfg.view.only_hard_states
 
     async def _fetch() -> list[ServiceMatchRow]:
@@ -482,7 +492,7 @@ async def folder_service_search(
         )
 
     try:
-        async with auth_user_scope(connection, auth_user):
+        async with connection.with_monitoring_scope(scope):
             rows = await _fetch()
     except Exception:
         logger.warning("folder service search failed for '%s'", name, exc_info=True)
@@ -541,10 +551,31 @@ class _SubscriptionResponse(StreamingResponse):
             self._on_close()
 
 
-def _folder_tree_group_key(auth_user: str | None, folder_scope: FolderScope) -> str:
-    # NUL for a see-all user, as no user name holds it, while "None" is one.
-    user_part = "\x00" if auth_user is None else auth_user
-    return f"{user_part}\x00{folder_scope.key}"
+def _stream_may_go_on(
+    user_id: int, token_payload: dict[str, object], name: str, sub: Subscriber
+) -> bool:
+    """Whether the user of an open stream may still watch it the way they joined.
+
+    Reads files and the database, so it runs in a worker thread.
+    """
+    jti = str(token_payload.get("jti", ""))
+    if jti and is_token_blocked(jti):
+        return False
+    user = auth_service.find_active_user(user_id)
+    if user is None or not auth_service.checkmk_claims_valid(user.name, token_payload):
+        return False
+    if not _can_view_board(user, name) or sub.viewer != (None if user.is_admin else user.name):
+        return False
+    cfg = board_service.get_board(name)
+    if cfg is None:
+        return False
+    folder_scope = (
+        resolve_folder_scope(user.name, user.is_admin) if cfg.view.type == "foldertree" else None
+    )
+    return (
+        resolve_monitoring_scope(user.name, user.is_admin) == sub.scope
+        and folder_scope == sub.folder_scope
+    )
 
 
 @router.get("/sse/boards/{name}")
@@ -566,6 +597,7 @@ async def sse_board_states(
     user = await authenticate_url_token(db, token)
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    token_payload = decode_token(token)
     if ws_connect_limiter.is_blocked(user.name):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
     ws_connect_limiter.record(user.name)
@@ -580,23 +612,22 @@ async def sse_board_states(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Board '{name}' not found"
         )
 
-    auth_user = resolve_auth_user(user.name, user.is_admin)
+    scope = resolve_monitoring_scope(user.name, user.is_admin)
     # Foldertree boards render a SETUP folder skeleton scoped by folder-read
     # permission, which differs from the monitoring scope (a see-all guest shares
-    # auth_user=None with an admin but sees fewer folders). Fold that into the
-    # subscriber group key so they get separate computations; other board types
-    # group by auth_user alone.
-    folder_scope = None
-    group_key: str | None = auth_user
-    if cfg.view.type == "foldertree":
-        folder_scope = resolve_folder_scope(user.name, user.is_admin)
-        group_key = _folder_tree_group_key(auth_user, folder_scope)
+    # the scope of an admin but sees fewer folders); the subscriber's group keeps
+    # them apart. Which linked boards show depends on the user's board
+    # permissions, the same for every admin.
+    folder_scope = (
+        resolve_folder_scope(user.name, user.is_admin) if cfg.view.type == "foldertree" else None
+    )
+    viewer = None if user.is_admin else user.name
     if not sse_stream_limiter.try_acquire(user.name):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many concurrent streams"
         )
     try:
-        sub = manager.subscribe(name, auth_user, folder_scope=folder_scope, group_key=group_key)
+        sub = manager.subscribe(name, scope, viewer=viewer, folder_scope=folder_scope)
     except BaseException:
         sse_stream_limiter.release(user.name)
         raise
@@ -611,7 +642,12 @@ async def sse_board_states(
         # REST-loaded states/tree to diverge on anything that changed before it
         # joined. Drop the group's snapshot so the next tick is a full resend and the
         # group reconverges (mirrors the Flow Board's force_full-on-join).
-        state_service.drop_states_snapshot(name, group_key)
+        group = (
+            sub.group_key(by_viewer=state_service.links_other_boards(cfg))
+            if settings.checkmk_omd_root
+            else None
+        )
+        state_service.drop_states_snapshot(name, group)
 
         if name not in _broadcast_tasks or _broadcast_tasks[name].done():
             _broadcast_tasks[name] = asyncio.create_task(_broadcast_loop(name))
@@ -619,7 +655,7 @@ async def sse_board_states(
         # First-paint topology for Flow Boards so the client doesn't wait a full
         # broadcast tick before the initial render.
         if cfg.view.type == "flow":
-            await _push_topology_to(cfg, auth_user, [sub], force_full=True)
+            await _push_topology_to(cfg, group, [sub], force_full=True)
     except BaseException:
         _teardown()
         raise
@@ -628,9 +664,24 @@ async def sse_board_states(
         # mod_proxy holds the response headers back until the first body byte,
         # so without this the browser's ``open`` waits for the first tick.
         yield b": connected\n\n"
+        loop = asyncio.get_running_loop()
+        recheck_at = loop.time() + _STREAM_RECHECK_SECONDS
         while True:
             if await request.is_disconnected():
                 break
+            if loop.time() >= recheck_at:
+                recheck_at = loop.time() + _STREAM_RECHECK_SECONDS
+                try:
+                    may_go_on = await asyncio.to_thread(
+                        _stream_may_go_on, user.user_id, token_payload, name, sub
+                    )
+                except Exception:
+                    logger.exception("Stream recheck failed for board '%s'", name)
+                    may_go_on = False
+                if not may_go_on:
+                    # The client reconnects with a fresh ticket, under what it
+                    # may see now, or is sent to the login.
+                    break
             try:
                 msg = await asyncio.wait_for(sub.queue.get(), timeout=_SSE_KEEPALIVE_INTERVAL)
                 if msg is None:

@@ -226,10 +226,11 @@ class TestCommandPermissions:
 class TestCmkModeGates:
     @pytest.mark.asyncio
     async def test_cmk_editor_can_create_board(
-        self, client, regular_token, regular_user, tmp_path, monkeypatch
+        self, client, regular_token, regular_user, tmp_path, monkeypatch, login
     ):
         _patch_boards_dir(monkeypatch, tmp_path)
         monkeypatch.setattr("app.api.v1.deps.settings.checkmk_omd_root", "/omd/sites/test")
+        regular_token = await login("regular")
         monkeypatch.setattr(
             "app.integrations.checkmk.check_create_permission", lambda username: True
         )
@@ -255,11 +256,12 @@ class TestCmkModeGates:
 
     @pytest.mark.asyncio
     async def test_cmk_board_creator_can_read_connection_list(
-        self, client, regular_token, regular_user, monkeypatch
+        self, client, regular_token, regular_user, monkeypatch, login
     ):
         # A board creator (edit_all) without configure must still read the
         # connection list to pick a connection when creating a board.
         monkeypatch.setattr("app.api.v1.deps.settings.checkmk_omd_root", "/omd/sites/test")
+        regular_token = await login("regular")
         monkeypatch.setattr(
             "app.integrations.checkmk.check_create_permission", lambda username: True
         )
@@ -271,10 +273,11 @@ class TestCmkModeGates:
 
     @pytest.mark.asyncio
     async def test_cmk_viewer_cannot_create_board(
-        self, client, regular_token, regular_user, tmp_path, monkeypatch
+        self, client, regular_token, regular_user, tmp_path, monkeypatch, login
     ):
         _patch_boards_dir(monkeypatch, tmp_path)
         monkeypatch.setattr("app.api.v1.deps.settings.checkmk_omd_root", "/omd/sites/test")
+        regular_token = await login("regular")
         monkeypatch.setattr(
             "app.integrations.checkmk.check_create_permission", lambda username: False
         )

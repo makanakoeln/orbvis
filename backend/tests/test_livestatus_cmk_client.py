@@ -7,6 +7,7 @@ from typing import ClassVar
 import pytest
 
 from app.connections import livestatus as ls_mod
+from app.connections.base import MonitoringScope
 from app.connections.livestatus import (
     LivestatusConnection,
     _cmk_livestatus_client_available,
@@ -143,7 +144,7 @@ async def test_sub_second_timeout_never_becomes_nonblocking(fake_cmk_client):
 async def test_query_passes_auth_user_header(fake_cmk_client):
     conn = LivestatusConnection(socket_path="/dev/null")
     conn._use_cmk_client = True
-    async with conn.with_auth_user("ops"):
+    async with conn.with_monitoring_scope(MonitoringScope(auth_user="ops")):
         await conn._query_with_site("GET hosts\n")
     _lql, headers = _FakeSingleSiteConnection.instances[-1].queries[0]
     assert headers == "AuthUser: ops\n"
@@ -157,7 +158,7 @@ async def test_bi_structure_query_runs_unscoped(fake_cmk_client):
     or empty host structure for every consumer until the next core restart."""
     conn = LivestatusConnection(socket_path="/dev/null")
     conn._use_cmk_client = True
-    async with conn.with_auth_user("ops"):
+    async with conn.with_monitoring_scope(MonitoringScope(auth_user="ops")):
         conn._bi_query_sync("GET hosts\nColumns: name\n", fetch_full_data=True)
         # ContextVar must be restored afterwards for regular queries.
         conn._bi_query_sync("GET hosts\nColumns: name\n", fetch_full_data=False)
