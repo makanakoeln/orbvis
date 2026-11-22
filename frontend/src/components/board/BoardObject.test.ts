@@ -107,7 +107,7 @@ describe('BoardObject – text only', () => {
   })
 
   it('keeps the label border unless the border follows the state', () => {
-    expect(textPillStyle('CRITICAL').outline).toBe('1px solid #e5e5e5')
-    expect(textPillStyle('OK', { state_border: true }).outline).toBe('2px solid rgb(34,197,94)')
+    expect(textPillStyle('CRITICAL').outline).toBe('1px solid rgb(229, 229, 229)')
+    expect(textPillStyle('OK', { state_border: true }).outline).toBe('2px solid rgb(34, 197, 94)')
   })
 })
