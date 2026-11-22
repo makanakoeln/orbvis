@@ -5,7 +5,7 @@ import os
 import secrets
 from typing import Literal, Self, cast
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core._env import load_env_file
 
@@ -55,6 +55,10 @@ def _env_list(key: str, default: list[str]) -> list[str]:
 
 
 class Settings(BaseModel):
+    # Every value comes from a default_factory, which pydantic only checks
+    # against its bounds with validate_default.
+    model_config = ConfigDict(validate_default=True)
+
     app_name: str = Field(default_factory=lambda: _env_str("APP_NAME", "OrbVis"))
     debug: bool = Field(default_factory=lambda: _env_bool("DEBUG", False))
     environment: Literal["development", "production", "testing"] = Field(

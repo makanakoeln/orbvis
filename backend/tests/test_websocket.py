@@ -21,7 +21,7 @@ from starlette.requests import ClientDisconnect
 from starlette.types import Message, Scope
 
 from app.api.v1.states import _SubscriptionResponse
-from app.core import _jwt
+from app.core import _jwt, ratelimit
 from app.core.config import settings
 from app.core.ratelimit import (
     ConcurrencyLimiter,
@@ -268,6 +268,20 @@ class TestSiteStreamLimit:
     def test_never_drops_below_one(self, tmp_path) -> None:
         apache = self._apache(tmp_path, "MaxClients 1\n")
         assert site_stream_limit(apache) == 1
+
+    def test_a_burst_of_handshakes_reads_the_configuration_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        apache = self._apache(tmp_path, "MaxClients 16\n")
+        monkeypatch.setattr(ratelimit.settings, "checkmk_omd_root", str(tmp_path / "omd"))
+        (tmp_path / "omd" / "etc").mkdir(parents=True)
+        (tmp_path / "omd" / "etc" / "apache").symlink_to(apache)
+        ratelimit._site_workers.cache_clear()
+        reads: list[Path] = []
+        real_glob = Path.glob
+        monkeypatch.setattr(Path, "glob", lambda p, pat: reads.append(p) or real_glob(p, pat))
+        assert [site_stream_limit() for _ in range(50)] == [10] * 50
+        assert len(reads) == 1
 
     def test_a_callable_total_is_read_on_every_acquire(self) -> None:
         total = [1]

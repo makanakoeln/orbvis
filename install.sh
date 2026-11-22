@@ -310,7 +310,8 @@ ExecStart=$VENV_DIR/bin/python3 -P -m uvicorn app.main:app \\
     --port $BACKEND_PORT \\
     --log-level warning \\
     --timeout-graceful-shutdown 5 \\
-    --no-server-header
+    --no-server-header \\
+    --app-dir $INSTALL_DIR
 Restart=on-failure
 RestartSec=5
 

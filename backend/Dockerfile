@@ -26,4 +26,4 @@ USER orbvis
 
 EXPOSE 8000
 
-CMD ["python3", "-P", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5", "--no-server-header"]
+CMD ["python3", "-P", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5", "--no-server-header", "--app-dir", "/app"]

@@ -652,6 +652,7 @@ case "\$1" in
       --log-level warning \\
       --timeout-graceful-shutdown 5 \\
       --no-server-header \\
+      --app-dir "$SERVER_DIR" \\
       </dev/null >> "\$LOGFILE" 2>&1 &
     PID=\$!
     echo \$PID > "\$PIDFILE"

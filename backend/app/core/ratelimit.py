@@ -135,9 +135,15 @@ def site_stream_limit(apache_dir: Path | None = None) -> int:
         if not settings.checkmk_omd_root:
             return configured
         apache_dir = Path(settings.checkmk_omd_root) / "etc" / "apache"
+    return max(min(configured, _site_workers(apache_dir, int(time.monotonic() // 10)) * 5 // 8), 1)
+
+
+# Keyed by a ten-second slot: a burst of stream handshakes reads the Apache
+# configuration once, and a change of the tuning counts within seconds.
+@functools.lru_cache(maxsize=4)
+def _site_workers(apache_dir: Path, _slot: int) -> int:
     files = [apache_dir / "apache.conf", *sorted((apache_dir / "conf.d").glob("*.conf"))]
-    workers = _apache_workers(tuple((f, mtime) for f in files if (mtime := _mtime(f)) is not None))
-    return max(min(configured, workers * 5 // 8), 1)
+    return _apache_workers(tuple((f, mtime) for f in files if (mtime := _mtime(f)) is not None))
 
 
 def _mtime(path: Path) -> int | None:

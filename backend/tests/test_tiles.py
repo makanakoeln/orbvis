@@ -183,3 +183,16 @@ async def test_tile_budget_is_keyed_by_user_not_proxy_address(
     ).status_code == 429
     resp = await client.get(f"/api/v1/maps/tiles/2/1/1.png?token={regular_token}")
     assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_rejected_tokens_do_not_block_valid_tickets_from_the_same_address(
+    client, admin_token, fake_upstream, monkeypatch
+):
+    fake_upstream([_png(b"PNG1", **{"Cache-Control": "max-age=3600"})])
+    monkeypatch.setattr(maps, "tile_fetch_limiter", RateLimiter(max_calls=2, window_seconds=60))
+    for _ in range(3):
+        await client.get("/api/v1/maps/tiles/2/1/1.png?token=not-a-jwt")
+    assert (await client.get("/api/v1/maps/tiles/2/1/1.png?token=junk")).status_code == 429
+    resp = await client.get(f"/api/v1/maps/tiles/2/1/1.png?token={admin_token}")
+    assert resp.status_code == 200
