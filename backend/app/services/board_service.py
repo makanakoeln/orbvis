@@ -22,6 +22,7 @@ from app.schemas.board import (
     _coerce_color,
     view_element_count,
 )
+from app.services import board_limits
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,9 @@ def _board_lock(name: str) -> threading.Lock:
 # + reorder, or a 504-object bulk import) collapse into a single disk write.
 # Cache and bookkeeping are guarded by _CACHE_GUARD.
 _CACHE: dict[str, BoardConfig] = {}
+# Compact JSON bytes of each cached board as last checked, so an object change
+# is checked against the board limits by the size of that object alone.
+_SIZES: dict[str, int] = {}
 _DIRTY: set[str] = set()
 _FLUSH_TIMERS: dict[str, threading.Timer] = {}
 _CACHE_GUARD = threading.Lock()
@@ -151,6 +155,7 @@ def get_board(name: str) -> BoardConfig | None:
         if existing is not None:
             return existing.model_copy(deep=True)
         _CACHE[name] = cfg
+        _SIZES.pop(name, None)
     return cfg.model_copy(deep=True)
 
 
@@ -239,7 +244,8 @@ def add_object(name: str, obj: BoardObject) -> BoardConfig | None:
             raise ValueError(f"Object ID '{obj.id}' already exists in board '{name}'")
         cfg.objects.append(obj)
         cfg.version += 1
-        _save_board(cfg)
+        comma = 1 if len(cfg.objects) > 1 else 0
+        _save_board(cfg, size_delta=board_limits.json_size(obj) + comma)
         return cfg
 
 
@@ -255,7 +261,8 @@ def update_object(board_name: str, obj_id: str, updates: BoardObjectUpdate) -> B
                 )
                 cfg.objects[i] = new_obj
                 cfg.version += 1
-                _save_board(cfg)
+                delta = board_limits.json_size(new_obj) - board_limits.json_size(obj)
+                _save_board(cfg, size_delta=delta)
                 return new_obj
         return None
 
@@ -280,10 +287,28 @@ def delete_object(board_name: str, obj_id: str) -> bool:
         return True
 
 
+# A lone surrogate can only come from an escape: JSON files are written as UTF-8.
+_SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
+
+
 def _load_board_file(path: Path) -> BoardConfig:
-    data = json.loads(path.read_text())
+    text = path.read_text()
+    data = json.loads(text)
+    if _SURROGATE_ESCAPE.search(text):
+        data = _mend_strings(data)
     _sanitize_legacy_data(data)
     return BoardConfig.model_validate(data)
+
+
+def _mend_strings(value: object) -> object:
+    """*value* with lone surrogates mended, so a stored board stays fixable."""
+    if isinstance(value, str):
+        return board_limits.mend_lone_surrogates(value)
+    if isinstance(value, list):
+        return [_mend_strings(v) for v in value]
+    if isinstance(value, dict):
+        return {_mend_strings(k): _mend_strings(v) for k, v in value.items()}
+    return value
 
 
 def _sanitize_legacy_data(data: object) -> None:
@@ -340,8 +365,14 @@ def _save_board_file(cfg: BoardConfig) -> None:
         raise
 
 
-def _save_board(cfg: BoardConfig) -> None:
-    """Update the in-memory cache and schedule a debounced disk flush.
+def _save_board(cfg: BoardConfig, *, size_delta: int | None = None) -> None:
+    """Check the board limits, update the in-memory cache and schedule a
+    debounced disk flush.
+
+    ``size_delta`` is the JSON size the change added, for a change of one
+    object; without it, or without a size known for the board, the whole board
+    is measured. Raises :class:`board_limits.BoardLimitError` before anything
+    is stored.
 
     Caller transfers ownership of ``cfg`` — must not keep mutating it after
     this returns, since the same instance is now stored in the cache. This
@@ -353,7 +384,19 @@ def _save_board(cfg: BoardConfig) -> None:
     """
     name = cfg.name
     with _CACHE_GUARD:
+        stored = _CACHE.get(name)
+        known = _SIZES.get(name)
+    if stored is not None and known is None:
+        known = board_limits.json_size(stored)
+    size = None if size_delta is None or known is None else known + size_delta
+    # Measured anew near the limit, where the tracked size might drift past it.
+    if size is None or size > board_limits.MAX_BOARD_BYTES * 0.9:
+        size = board_limits.json_size(cfg)
+    previous = None if stored is None or known is None else board_limits.measure(stored, known)
+    board_limits.check_board(board_limits.measure(cfg, size), previous)
+    with _CACHE_GUARD:
         _CACHE[name] = cfg
+        _SIZES[name] = size
         _DIRTY.add(name)
         old = _FLUSH_TIMERS.pop(name, None)
         if old is not None:
@@ -406,6 +449,7 @@ def _invalidate_cache(name: str) -> None:
     """
     with _CACHE_GUARD:
         _CACHE.pop(name, None)
+        _SIZES.pop(name, None)
         _DIRTY.discard(name)
         timer = _FLUSH_TIMERS.pop(name, None)
         if timer is not None:

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Annotated, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     Field,
@@ -15,6 +17,52 @@ from pydantic import (
 
 from app.schemas._validators import AssetRef, coerce_url_target, validate_user_url
 from app.schemas.presentation import PresentationView
+
+
+# A coordinate Leaflet cannot place breaks the map for every viewer, so one out
+# of range is mended rather than refused: a longitude wraps around (Leaflet runs
+# past 180 once the map is panned across the antimeridian), a latitude beyond a
+# pole or anything not finite is dropped.
+def _object_lat(v: float | None) -> float | None:
+    return v if v is not None and math.isfinite(v) and -90 <= v <= 90 else None
+
+
+def _wrap_lng(v: float) -> float:
+    return v if -180 <= v <= 180 else (v + 180) % 360 - 180
+
+
+def _object_lng(v: float | None) -> float | None:
+    return _wrap_lng(v) if v is not None and math.isfinite(v) else None
+
+
+def _view_lat(v: float) -> float:
+    return min(max(v, -90.0), 90.0) if math.isfinite(v) else 51.0
+
+
+def _view_lng(v: float) -> float:
+    return _wrap_lng(v) if math.isfinite(v) else 10.0
+
+
+def _view_zoom(v: int) -> int:
+    return min(max(v, 0), 20)
+
+
+def _strict_lat(v: float | None) -> float | None:
+    if v is not None and _object_lat(v) is None:
+        raise ValueError("A latitude must lie within -90 and 90")
+    return v
+
+
+def _strict_lng(v: float | None) -> float | None:
+    if v is not None and not math.isfinite(v):
+        raise ValueError("A longitude must be a finite number")
+    return _object_lng(v)
+
+
+ObjectLat = Annotated[float | None, AfterValidator(_object_lat)]
+ObjectLng = Annotated[float | None, AfterValidator(_object_lng)]
+StrictLat = Annotated[float | None, AfterValidator(_strict_lat)]
+StrictLng = Annotated[float | None, AfterValidator(_strict_lng)]
 
 
 def _accept_legacy_backend_id(data: object) -> object:
@@ -242,9 +290,9 @@ class StaticView(BaseModel):
 
 class WorldmapView(BaseModel):
     type: Literal["worldmap"] = "worldmap"
-    lat: float = 51.0
-    lng: float = 10.0
-    zoom: int = 5
+    lat: Annotated[float, AfterValidator(_view_lat)] = 51.0
+    lng: Annotated[float, AfterValidator(_view_lng)] = 10.0
+    zoom: Annotated[int, AfterValidator(_view_zoom)] = 5
     # Optional override for the Leaflet tile-URL template. Use ``{s}`` for
     # subdomain, ``{z}/{x}/{y}`` for tile coords. When omitted, the frontend
     # routes through OrbVis' own caching tile proxy (/api/v1/maps/tiles/...).
@@ -366,8 +414,8 @@ class BoardObject(BaseModel):
     connection_id: str | None = None
     x: int | float = 0
     y: int | float = 0
-    lat: float | None = None
-    lng: float | None = None
+    lat: ObjectLat = None
+    lng: ObjectLng = None
     # ``None`` means "inherit the board's ``default_z``" — NagVis stores no z on
     # objects that use the global default, so imported objects stay unset and
     # the renderer resolves ``z ?? board.default_z``.
@@ -470,6 +518,14 @@ class BoardObject(BaseModel):
     @classmethod
     def _legacy_weathermap(cls, data: object) -> object:
         return _migrate_weathermap(data)
+
+    @model_validator(mode="after")
+    def _whole_position_or_none(self) -> BoardObject:
+        # A latitude dropped above takes its longitude along, so no object is
+        # left half placed.
+        if (self.lat is None) != (self.lng is None):
+            self.lat = self.lng = None
+        return self
 
     line_color: str | None = None
     line_color_border: str | None = None
@@ -600,8 +656,8 @@ class BoardObjectUpdate(BaseModel):
     connection_id: str | None = None
     x: int | float | None = None
     y: int | float | None = None
-    lat: float | None = None
-    lng: float | None = None
+    lat: StrictLat = None
+    lng: StrictLng = None
     z: int | None = None
     host_name: str | None = None
     service_description: str | None = None

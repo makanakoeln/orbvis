@@ -927,7 +927,7 @@ onMounted(async () => {
     if (!props.editMode || props.preview) return
     if (!leafletMap) return
     e.originalEvent.preventDefault()
-    const c = leafletMap.getCenter()
+    const c = leafletMap.getCenter().wrap()
     // round zoom: leaflet zoomSnap=0.25 → backend WorldmapView.zoom is int
     emit(
       'canvas-contextmenu-view',
@@ -1068,7 +1068,7 @@ watch(
 
 function getView() {
   if (!leafletMap) return null
-  const c = leafletMap.getCenter()
+  const c = leafletMap.getCenter().wrap()
   return { lat: c.lat, lng: c.lng, zoom: Math.round(leafletMap.getZoom()) }
 }
 

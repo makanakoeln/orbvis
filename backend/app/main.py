@@ -17,7 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
@@ -29,6 +29,7 @@ from app.core.middleware import (
     SecurityHeadersMiddleware,
 )
 from app.core.version import APP_VERSION
+from app.services.board_limits import BoardLimitError
 
 _changelog_candidates = [
     Path(__file__).parent / "CHANGELOG.md",
@@ -373,6 +374,13 @@ async def _internal_error(_request: Request, _exc: Exception) -> Response:
 
 
 app.add_exception_handler(Exception, _internal_error)
+
+
+async def _board_limit(_request: Request, exc: Exception) -> Response:
+    return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
+app.add_exception_handler(BoardLimitError, _board_limit)
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(boards.router, prefix="/api/v1/boards", tags=["boards"])

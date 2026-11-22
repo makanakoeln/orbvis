@@ -51,6 +51,7 @@ def _reset_board_cache():
             timer.cancel()
         board_service._FLUSH_TIMERS.clear()
         board_service._CACHE.clear()
+        board_service._SIZES.clear()
         board_service._DIRTY.clear()
 
     _wipe()

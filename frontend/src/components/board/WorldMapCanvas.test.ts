@@ -16,7 +16,10 @@ const leaflet = vi.hoisted(() => {
     remove: vi.fn(),
     getPane: vi.fn(() => undefined),
     fitBounds: vi.fn(),
-    getCenter: vi.fn(() => ({ lat: 51, lng: 10 })),
+    getCenter: vi.fn(() => {
+      const center = { lat: 51, lng: 10 }
+      return { ...center, wrap: () => center }
+    }),
     getZoom: vi.fn(() => 5),
     setView: vi.fn(),
     invalidateSize: vi.fn(),
