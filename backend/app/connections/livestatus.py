@@ -159,6 +159,40 @@ def _default_site_id(sid: str | None = None) -> str:
     return sid or settings.checkmk_site or "local"
 
 
+# A plain decimal degree. ``float()`` alone would also take "nan", "inf",
+# exponents and digit-grouping underscores ("48_1" is 481.0).
+_DEGREES_RE = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", re.ASCII)
+
+
+def _to_degrees(value: object, limit: float) -> float | None:
+    if value is None or not _DEGREES_RE.fullmatch(text := str(value).strip()):
+        return None
+    degrees = float(text)
+    return degrees if -limit <= degrees <= limit else None
+
+
+def _to_coords(lat: object, lng: object) -> tuple[float, float] | None:
+    """``(lat, lng)`` if both are plain decimal degrees within range, else ``None``."""
+    lat_degrees = _to_degrees(lat, 90.0)
+    lng_degrees = _to_degrees(lng, 180.0)
+    if lat_degrees is None or lng_degrees is None:
+        return None
+    return lat_degrees, lng_degrees
+
+
+def _resolve_host_coords(
+    labels: dict[str, object], names: list[object], values: list[object]
+) -> tuple[float, float] | None:
+    """The ``orbvis_lat``/``orbvis_lng`` labels win; if either is missing, not a
+    decimal number or out of range, the legacy ``LAT``/``LONG`` custom variables
+    are tried."""
+    coords = _to_coords(labels.get("orbvis_lat"), labels.get("orbvis_lng"))
+    if coords is not None:
+        return coords
+    cv = {str(n): v for n, v in zip(names, values, strict=False) if isinstance(n, str)}
+    return _to_coords(cv.get("LAT"), cv.get("LONG"))
+
+
 def _auth_user_header(auth_user: str | None) -> str:
     """``AuthUser:`` header for a contact-scoped query; a name that would end
     the header line early is refused, as the GUI's Livestatus client does."""
@@ -1466,31 +1500,7 @@ class LivestatusConnection(ConnectionBase):
         if not rows or not rows[0]:
             return None
         r = rows[0]
-
-        # 1. OrbVis labels: orbvis_lat / orbvis_lng
-        labels = _row_dict(r, 0)
-        lat_raw = labels.get("orbvis_lat")
-        lng_raw = labels.get("orbvis_lng")
-        if lat_raw is not None and lng_raw is not None:
-            try:
-                return float(str(lat_raw)), float(str(lng_raw))
-            except (TypeError, ValueError):
-                pass
-
-        # 2. Legacy custom variables: LAT / LONG
-        names = _row_list(r, 1)
-        values = _row_list(r, 2)
-        cv: dict[str, object] = {
-            str(n): v for n, v in zip(names, values, strict=False) if isinstance(n, str)
-        }
-        lat_raw = cv.get("LAT")
-        lng_raw = cv.get("LONG")
-        if lat_raw is not None and lng_raw is not None:
-            try:
-                return float(str(lat_raw)), float(str(lng_raw))
-            except (TypeError, ValueError):
-                return None
-        return None
+        return _resolve_host_coords(_row_dict(r, 0), _row_list(r, 1), _row_list(r, 2))
 
     async def get_group_member_states(
         self, group_type: str, group_name: str
@@ -1552,25 +1562,9 @@ class LivestatusConnection(ConnectionBase):
             if not name:
                 continue
             alias = _row_str(r, 1) or name
-            labels = _row_dict(r, 2)
-            lat_raw: object | None = labels.get("orbvis_lat")
-            lng_raw: object | None = labels.get("orbvis_lng")
-            if lat_raw is None or lng_raw is None:
-                names = _row_list(r, 3)
-                values = _row_list(r, 4)
-                cv = {str(n): v for n, v in zip(names, values, strict=False) if isinstance(n, str)}
-                lat_raw = cv.get("LAT")
-                lng_raw = cv.get("LONG")
-            if lat_raw is None or lng_raw is None:
-                continue
-            try:
-                out.append(
-                    GeoHost(
-                        name=name, alias=alias, lat=float(str(lat_raw)), lng=float(str(lng_raw))
-                    )
-                )
-            except (TypeError, ValueError):
-                continue
+            coords = _resolve_host_coords(_row_dict(r, 2), _row_list(r, 3), _row_list(r, 4))
+            if coords is not None:
+                out.append(GeoHost(name=name, alias=alias, lat=coords[0], lng=coords[1]))
         return out
 
     async def get_graph_templates(self, host: str, service: str | None) -> list[GraphGroup]:
