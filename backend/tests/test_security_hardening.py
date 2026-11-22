@@ -12,6 +12,7 @@ from app.api.v1.connections import (
 )
 from app.connections.base import MetricHistoryResult
 from app.connections.livestatus import LivestatusConnection
+from app.core import image_security
 from app.core.image_security import is_safe_svg, is_valid_image
 from app.models.user import User
 from app.schemas._validators import validate_user_url
@@ -452,6 +453,72 @@ class TestSvgSafety:
             b'<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
         )
         assert is_valid_image(good) is True
+
+    @pytest.mark.parametrize(
+        "css",
+        [
+            "fill:url(relative.svg#g)",
+            "fill:url(/site/check_mk/x.png)",
+            "fill:url('ftp://evil.example/x')",
+            "fill:u\\72l(x.png)",
+            "fill:url(#a) url(x.png)",
+            "background:element(#x)",
+            "fill:url(#a",
+        ],
+    )
+    def test_css_may_only_reference_a_fragment_or_an_embedded_raster(self, css: str) -> None:
+        bad = f'<svg xmlns="http://www.w3.org/2000/svg"><rect style="{css}"/></svg>'
+        assert is_safe_svg(bad.encode()) is False
+
+    def test_a_string_in_css_holds_no_comment(self) -> None:
+        # The browser reads "/*" inside a string as text, so the url() after it counts.
+        bad = (
+            b'<svg xmlns="http://www.w3.org/2000/svg"><style>'
+            b'a{content:"/*"} b{fill:url(https://evil.example/x)} /* */</style></svg>'
+        )
+        assert is_safe_svg(bad) is False
+
+    @pytest.mark.parametrize(
+        "attrs",
+        [
+            'id="image(1)"',
+            'aria-label="image (2) @ 50%"',
+            'data-note="src(x)"',
+            'inkscape:label="image(2)" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"',
+        ],
+    )
+    def test_attributes_that_are_no_css_may_hold_any_text(self, attrs: str) -> None:
+        good = f'<svg xmlns="http://www.w3.org/2000/svg"><rect {attrs} fill="url(#a)"/></svg>'
+        assert is_safe_svg(good.encode()) is True
+
+    def test_a_link_may_carry_parentheses_in_its_query(self) -> None:
+        good = (
+            b'<svg xmlns="http://www.w3.org/2000/svg"><a href="https://x.example/?q=url(a)">'
+            b"<rect/></a></svg>"
+        )
+        assert is_safe_svg(good) is True
+
+    @pytest.mark.parametrize(
+        "css",
+        [
+            'x{a:"&#13;"/*"} b{fill:url(https://evil.example/t)} */',
+            'x{a:"&#13;&#10;"/*"} b{fill:url(https://evil.example/t)} */',
+            'x{a:"&#12;"/*"} b{fill:url(https://evil.example/t)} */',
+            'x{a:"\\&#13;\n/*"} b{fill:url(https://evil.example/t)} */',
+        ],
+    )
+    def test_a_line_break_the_browser_reads_ends_a_string(self, css: str) -> None:
+        bad = f'<svg xmlns="http://www.w3.org/2000/svg"><style>{css}</style></svg>'
+        assert is_safe_svg(bad.encode()) is False
+
+    def test_a_style_inside_a_style_is_refused(self) -> None:
+        bad = b'<svg xmlns="http://www.w3.org/2000/svg"><style><style>a{}</style></style></svg>'
+        assert is_safe_svg(bad) is False
+
+    def test_an_svg_with_too_many_elements_is_refused(self) -> None:
+        count = image_security._SVG_ELEMENTS_MAX + 1
+        bad = b'<svg xmlns="http://www.w3.org/2000/svg">' + b"<g/>" * count + b"</svg>"
+        assert is_safe_svg(bad) is False
 
 
 class TestDyngroupFilterValidation:
