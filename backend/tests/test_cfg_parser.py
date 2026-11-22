@@ -391,6 +391,12 @@ def test_cfg_to_board_textbox_br_to_newline():
     assert board["objects"][0]["label"]["text"] == "Hello\nWorld"
 
 
+def test_cfg_to_board_reads_a_long_textbox_of_unclosed_tags_in_linear_time():
+    text = "<font size" * 50_000
+    board = cfg_to_board(f"define textbox {{\n    text = {text}\n}}\n", "test")
+    assert board["objects"][0]["label"]["text"] == text
+
+
 def test_cfg_to_board_textbox_html_stripped():
     content = "define textbox {\n    x = 0\n    y = 0\n    text = <b>Bold</b> text\n}\n"
     board = cfg_to_board(content, "test")

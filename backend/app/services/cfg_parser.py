@@ -561,7 +561,7 @@ def _decode_html_entities(text: str) -> str:
 def _extract_html_style(html: str) -> dict[str, object]:
     """Pull color/font-size/weight/text-align from inline HTML in a textbox."""
     out: dict[str, object] = {}
-    m = re.search(r'<font[^>]*color=["\']([^"\']+)', html, re.IGNORECASE)
+    m = re.search(r'<font[^<>]*color=["\']([^"\']+)', html, re.IGNORECASE)
     if not m:
         # Lookbehind keeps `background-color:` from matching as a `color:` suffix.
         m = re.search(r'(?<![-\w])color\s*:\s*([^;"\']+)', html, re.IGNORECASE)
@@ -577,7 +577,7 @@ def _extract_html_style(html: str) -> dict[str, object]:
                 pass
         elif v in _FONT_SIZE_KEYWORD:
             out["size"] = _FONT_SIZE_KEYWORD[v]
-    elif m := re.search(r'<font[^>]*\bsize=["\']?([1-7])', html, re.IGNORECASE):
+    elif m := re.search(r'<font[^<>]*\bsize=["\']?([1-7])', html, re.IGNORECASE):
         out["size"] = _FONT_SIZE_HTML[m.group(1)]
     if re.search(r"<b\b", html, re.IGNORECASE) or re.search(
         r"font-weight\s*:\s*bold", html, re.IGNORECASE
@@ -595,7 +595,7 @@ def _handle_textbox(p: dict[str, str], raw_id: str) -> dict[str, object]:
     if raw_text:
         html_style = _extract_html_style(raw_text)
         raw_text = re.sub(r"<br\s*/?>", "\n", raw_text, flags=re.IGNORECASE)
-        raw_text = re.sub(r"<[^>]+>", "", raw_text)
+        raw_text = re.sub(r"<[^<>]+>", "", raw_text)
         raw_text = _decode_html_entities(raw_text)
     width = (
         _int(p.get("w"), 200) if (p.get("w") or "").strip().lower() not in {"auto", ""} else None
