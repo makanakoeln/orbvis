@@ -5,7 +5,7 @@ import hmac
 
 import pytest
 
-from app.core.ratelimit import login_limiter
+from app.core.ratelimit import login_address_limiter, login_limiter
 
 
 def _make_sso_cookie(tmp_path, username: str, session_id: str, *, session_state: str) -> str:
@@ -29,8 +29,10 @@ def _reset_login_limiter():
     """Login limiter is in-memory and shared across tests; clear it each run
     so a previous test's failed-login spam doesn't leak into the next test."""
     login_limiter._calls.clear()
+    login_address_limiter._calls.clear()
     yield
     login_limiter._calls.clear()
+    login_address_limiter._calls.clear()
 
 
 @pytest.mark.asyncio
@@ -170,6 +172,28 @@ async def test_login_throttled_after_repeated_failures(client, admin_user):
     )
     assert response.status_code == 429
     assert "Retry-After" in response.headers
+
+
+@pytest.mark.asyncio
+async def test_failed_logins_of_one_account_do_not_lock_out_another(
+    client, admin_user, regular_user
+):
+    for _ in range(login_limiter._max):
+        await client.post("/api/v1/auth/login", json={"username": "regular", "password": "x"})
+    response = await client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": "secret"}
+    )
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_login_throttled_after_spraying_many_accounts(client, admin_user):
+    for n in range(login_address_limiter._max):
+        await client.post("/api/v1/auth/login", json={"username": f"u{n}", "password": "x"})
+    response = await client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": "secret"}
+    )
+    assert response.status_code == 429
 
 
 @pytest.mark.asyncio

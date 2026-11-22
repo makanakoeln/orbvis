@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from app.api.v1 import maps
+from app.core.ratelimit import RateLimiter
 from app.core.version import APP_VERSION
 
 
@@ -164,4 +165,21 @@ async def test_tile_accepts_stream_ticket(client, admin_token, fake_upstream):
     )
     ticket = ticket_resp.json()["ticket"]
     resp = await client.get(f"/api/v1/maps/tiles/2/1/1.png?token={ticket}")
+    assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_tile_budget_is_keyed_by_user_not_proxy_address(
+    client, admin_token, regular_token, fake_upstream, monkeypatch
+):
+    fake_upstream([_png(b"PNG1", **{"Cache-Control": "max-age=3600"})])
+    limiter = RateLimiter(max_calls=1, window_seconds=60)
+    monkeypatch.setattr(maps, "tile_fetch_limiter", limiter)
+    assert (
+        await client.get(f"/api/v1/maps/tiles/2/1/1.png?token={admin_token}")
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/maps/tiles/2/1/1.png?token={admin_token}")
+    ).status_code == 429
+    resp = await client.get(f"/api/v1/maps/tiles/2/1/1.png?token={regular_token}")
     assert resp.status_code == 200

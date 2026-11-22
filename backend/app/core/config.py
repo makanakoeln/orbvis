@@ -90,15 +90,17 @@ class Settings(BaseModel):
     )
 
     state_refresh_interval: int = Field(
-        default_factory=lambda: _env_int("STATE_REFRESH_INTERVAL", 5)
+        default_factory=lambda: _env_int("STATE_REFRESH_INTERVAL", 5), ge=1, le=300
     )
     # Cold-start livestatus calls on busy 500+ host sites can exceed the original
     # 10 s budget; 30 s keeps fan/orbit/row usable while still guarding against
     # truly stuck sockets.
     connection_query_timeout: int = Field(
-        default_factory=lambda: _env_int("CONNECTION_QUERY_TIMEOUT", 30)
+        default_factory=lambda: _env_int("CONNECTION_QUERY_TIMEOUT", 30), ge=1, le=600
     )
-    connection_pool_size: int = Field(default_factory=lambda: _env_int("CONNECTION_POOL_SIZE", 20))
+    connection_pool_size: int = Field(
+        default_factory=lambda: _env_int("CONNECTION_POOL_SIZE", 20), ge=1, le=256
+    )
 
     flow_board_max_services_per_host: int = Field(
         default_factory=lambda: _env_int("FLOW_BOARD_MAX_SERVICES_PER_HOST", 50)
@@ -132,10 +134,10 @@ class Settings(BaseModel):
     # GUI and REST API always keep workers. A real client holds one stream per
     # visible board tab.
     sse_max_streams_per_user: int = Field(
-        default_factory=lambda: _env_int("SSE_MAX_STREAMS_PER_USER", 6), ge=1
+        default_factory=lambda: _env_int("SSE_MAX_STREAMS_PER_USER", 6), ge=1, le=64
     )
     sse_max_streams_total: int = Field(
-        default_factory=lambda: _env_int("SSE_MAX_STREAMS_TOTAL", 40), ge=1
+        default_factory=lambda: _env_int("SSE_MAX_STREAMS_TOTAL", 40), ge=1, le=1024
     )
 
     connection_warmup_interval: int = Field(

@@ -19,7 +19,7 @@ from app.api.v1.deps import (
 from app.core import _jwt
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.ratelimit import login_limiter
+from app.core.ratelimit import login_address_limiter, login_limiter
 from app.core.security import (
     STREAM_TICKET_TTL,
     blocklist_token,
@@ -55,8 +55,16 @@ async def login(
     data: LoginRequest, request: Request, db: sqlite3.Connection = Depends(get_db)
 ) -> TokenResponse:
     client_ip = request.client.host if request.client else "unknown"
-    if login_limiter.is_blocked(client_ip):
-        retry = login_limiter.retry_after(client_ip)
+    # Per address and account: behind a proxy every attempt comes from one
+    # address, so an address key alone would let one user's typos lock out all.
+    limit_key = f"{client_ip}|{data.username.lower()}"
+    blocked = [
+        lim.retry_after(key)
+        for lim, key in ((login_limiter, limit_key), (login_address_limiter, client_ip))
+        if lim.is_blocked(key)
+    ]
+    if blocked:
+        retry = max(blocked)
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Too many login attempts. Try again in {int(retry) + 1}s.",
@@ -64,7 +72,8 @@ async def login(
         )
     user = await authenticate_user(db, data.username, data.password)
     if user is None:
-        login_limiter.record(client_ip)
+        login_limiter.record(limit_key)
+        login_address_limiter.record(client_ip)
         logger.info("login: failed for user %r from %s", data.username, client_ip)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

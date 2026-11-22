@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -22,7 +23,12 @@ from starlette.types import Message, Scope
 from app.api.v1.states import _SubscriptionResponse
 from app.core import _jwt
 from app.core.config import settings
-from app.core.ratelimit import ConcurrencyLimiter, sse_stream_limiter, ws_connect_limiter
+from app.core.ratelimit import (
+    ConcurrencyLimiter,
+    site_stream_limit,
+    sse_stream_limiter,
+    ws_connect_limiter,
+)
 from app.core.security import (
     blocklist_token,
     create_access_token,
@@ -235,4 +241,38 @@ class TestConcurrencyLimiter:
         limiter.release("never-acquired")
         assert not limiter.try_acquire("b")
         limiter.release("a")
+        assert limiter.try_acquire("b")
+
+
+class TestSiteStreamLimit:
+    def _apache(self, tmp_path: Path, conf: str, tuning: str = "") -> Path:
+        apache = tmp_path / "apache"
+        (apache / "conf.d").mkdir(parents=True)
+        (apache / "apache.conf").write_text(conf)
+        if tuning:
+            (apache / "conf.d" / "zzz_check_mk.conf").write_text(tuning)
+        return apache
+
+    def test_default_workers_keep_the_configured_total(self, tmp_path) -> None:
+        apache = self._apache(tmp_path, "ServerLimit 64\nMaxClients 64\n")
+        assert site_stream_limit(apache) == 40
+
+    def test_follows_the_setup_process_tuning(self, tmp_path) -> None:
+        apache = self._apache(tmp_path, "MaxClients 64\n", "MaxRequestWorkers 16\n")
+        assert site_stream_limit(apache) == 10
+
+    def test_server_limit_caps_the_workers(self, tmp_path) -> None:
+        apache = self._apache(tmp_path, "ServerLimit 8\nMaxRequestWorkers 64\n")
+        assert site_stream_limit(apache) == 5
+
+    def test_never_drops_below_one(self, tmp_path) -> None:
+        apache = self._apache(tmp_path, "MaxClients 1\n")
+        assert site_stream_limit(apache) == 1
+
+    def test_a_callable_total_is_read_on_every_acquire(self) -> None:
+        total = [1]
+        limiter = ConcurrencyLimiter(max_per_key=5, max_total=lambda: total[0])
+        assert limiter.try_acquire("a")
+        assert not limiter.try_acquire("b")
+        total[0] = 2
         assert limiter.try_acquire("b")

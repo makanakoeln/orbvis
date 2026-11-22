@@ -129,13 +129,20 @@ async def get_tile(
     # Same ?token= pattern as the SSE endpoint: tile fetches come from <img>
     # elements, which cannot carry an Authorization header. Rate limiting on
     # top keeps even an authenticated client from filling cache/bandwidth.
-    client_ip = request.client.host if request.client else "unknown"
-    if tile_fetch_limiter.is_blocked(client_ip):
+    # Keyed by the ticket's user: behind the OMD proxy every request comes from
+    # the loopback address, so an address key would give all users one budget.
+    # Rejected tokens still count against the address.
+    client_key = f"ip:{request.client.host if request.client else 'unknown'}"
+    if tile_fetch_limiter.is_blocked(client_key):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
-    tile_fetch_limiter.record(client_ip)
     user = await authenticate_url_token(db, token)
     if user is None:
+        tile_fetch_limiter.record(client_key)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    user_key = f"user:{user.name}"
+    if tile_fetch_limiter.is_blocked(user_key):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limited")
+    tile_fetch_limiter.record(user_key)
 
     if x >= 1 << z or y >= 1 << z:
         raise HTTPException(
