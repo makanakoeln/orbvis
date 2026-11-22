@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from starlette.types import Receive, Scope, Send
 
 from app.api.v1.connections import auth_user_scope, build_topology_response
+from app.api.v1.deps import can_edit_board as _can_edit_board
 from app.api.v1.deps import can_view_board as _can_view_board
 from app.api.v1.deps import can_view_board_by_name as _can_view_board_by_name
 from app.api.v1.deps import get_current_user, resolve_auth_user
@@ -284,6 +285,19 @@ async def get_board_states(
     if cfg is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Board '{name}' not found"
+        )
+    if not _can_view_board(current_user, name):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="No board view permission"
+        )
+    # The settings preview is the only sender, and only who may save the board opens it.
+    wants_preview = ft_override or any(
+        v is not None for v in (radar_filter, radar_filter_value, radar_object_filter)
+    )
+    if wants_preview and not _can_edit_board(current_user, name):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a user who may edit the board previews its unsaved view",
         )
     # Settings-preview override for radar boards. Both query params arrive
     # together so we never mix disk-state filter with a half-edited override.

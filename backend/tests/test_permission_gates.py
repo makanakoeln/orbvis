@@ -311,3 +311,107 @@ class TestMeCapabilities:
         assert data["can_configure"] is False
         assert data["can_create_boards"] is False
         assert data["command_permissions"] == []
+
+
+# ---------------------------------------------------------------------------
+# Per-board gates: a board creator still needs view/edit on the board itself
+# ---------------------------------------------------------------------------
+
+
+def _grant(monkeypatch, *, create: bool, view: bool, edit: bool) -> None:
+    monkeypatch.setattr("app.api.v1.deps.can_create_board", lambda _u: create)
+    monkeypatch.setattr("app.api.v1.boards.can_view_board", lambda _u, _n: view)
+    monkeypatch.setattr("app.api.v1.boards.can_edit_board", lambda _u, _n: edit)
+    monkeypatch.setattr("app.api.v1.states._can_view_board", lambda _u, _n: view)
+    monkeypatch.setattr("app.api.v1.states._can_edit_board", lambda _u, _n: edit)
+
+
+async def _make_board(client, admin_token, tmp_path, monkeypatch, name: str) -> None:
+    _patch_boards_dir(monkeypatch, tmp_path)
+    resp = await client.post("/api/v1/boards", json={"name": name}, headers=_auth(admin_token))
+    assert resp.status_code == 201
+
+
+class TestPerBoardGates:
+    @pytest.mark.asyncio
+    async def test_states_need_board_view(
+        self, client, admin_token, regular_token, tmp_path, monkeypatch
+    ):
+        await _make_board(client, admin_token, tmp_path, monkeypatch, "secret-board")
+        _grant(monkeypatch, create=False, view=False, edit=False)
+        resp = await client.get("/api/v1/boards/secret-board/states", headers=_auth(regular_token))
+        assert resp.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_states_preview_needs_board_edit(
+        self, client, admin_token, regular_token, tmp_path, monkeypatch
+    ):
+        await _make_board(client, admin_token, tmp_path, monkeypatch, "radar-board")
+        _grant(monkeypatch, create=False, view=True, edit=False)
+        for query in ("radar_filter=all_hosts&radar_filter_value=", "ft_override=true"):
+            resp = await client.get(
+                f"/api/v1/boards/radar-board/states?{query}", headers=_auth(regular_token)
+            )
+            assert resp.status_code == 403, query
+
+    @pytest.mark.asyncio
+    async def test_states_without_preview_pass_for_a_viewer(
+        self, client, admin_token, regular_token, tmp_path, monkeypatch
+    ):
+        await _make_board(client, admin_token, tmp_path, monkeypatch, "view-board")
+        _grant(monkeypatch, create=False, view=True, edit=False)
+        resp = await client.get("/api/v1/boards/view-board/states", headers=_auth(regular_token))
+        assert resp.status_code == 200
+
+    @pytest.mark.asyncio
+    async def test_delete_needs_board_edit(
+        self, client, admin_token, regular_token, tmp_path, monkeypatch
+    ):
+        await _make_board(client, admin_token, tmp_path, monkeypatch, "keep-board")
+        _grant(monkeypatch, create=True, view=True, edit=False)
+        resp = await client.delete("/api/v1/boards/keep-board", headers=_auth(regular_token))
+        assert resp.status_code == 403
+        resp = await client.post(
+            "/api/v1/boards/bulk-delete",
+            json={"names": ["keep-board"]},
+            headers=_auth(regular_token),
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "deleted": [],
+            "failed": [{"name": "keep-board", "reason": "no edit permission"}],
+        }
+        resp = await client.get("/api/v1/boards/keep-board", headers=_auth(admin_token))
+        assert resp.status_code == 200
+
+    @pytest.mark.asyncio
+    async def test_clone_needs_source_view(
+        self, client, admin_token, regular_token, tmp_path, monkeypatch
+    ):
+        await _make_board(client, admin_token, tmp_path, monkeypatch, "hidden-board")
+        _grant(monkeypatch, create=True, view=False, edit=True)
+        resp = await client.post(
+            "/api/v1/boards/hidden-board/clone",
+            json={"new_name": "copy-board"},
+            headers=_auth(regular_token),
+        )
+        assert resp.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_import_overwrite_needs_target_edit(
+        self, client, admin_token, regular_token, tmp_path, monkeypatch
+    ):
+        await _make_board(client, admin_token, tmp_path, monkeypatch, "target-board")
+        _grant(monkeypatch, create=True, view=True, edit=False)
+        resp = await client.post(
+            "/api/v1/boards/import?overwrite=true",
+            json={"name": "target-board", "alias": "hijacked"},
+            headers=_auth(regular_token),
+        )
+        assert resp.status_code == 403
+        resp = await client.post(
+            "/api/v1/boards/import",
+            json={"name": "fresh-board"},
+            headers=_auth(regular_token),
+        )
+        assert resp.status_code == 201

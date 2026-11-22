@@ -103,6 +103,12 @@ def _require_board_edit(name: str, user: User) -> None:
         )
 
 
+def _require_overwrite_edit(data: dict[str, object], overwrite: bool, user: User) -> None:
+    name = data.get("name")
+    if overwrite and isinstance(name, str) and board_service.get_board(name) is not None:
+        _require_board_edit(name, user)
+
+
 def _require_not_readonly(name: str) -> None:
     cfg = board_service.get_board(name)
     if cfg and cfg.readonly:
@@ -333,7 +339,12 @@ def _parse_if_match(value: str | None) -> int | None:
 
 
 @router.delete("/{name}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_board(name: BoardName, _: User = Depends(require_create_board)) -> None:
+async def delete_board(name: BoardName, current_user: User = Depends(require_create_board)) -> None:
+    if board_service.get_board(name) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Board '{name}' not found"
+        )
+    _require_board_edit(name, current_user)
     if not board_service.delete_board(name):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Board '{name}' not found"
@@ -342,7 +353,7 @@ async def delete_board(name: BoardName, _: User = Depends(require_create_board))
 
 @router.post("/bulk-delete", response_model=BoardBulkDeleteResult)
 async def bulk_delete_boards(
-    payload: BoardBulkDelete, _: User = Depends(require_create_board)
+    payload: BoardBulkDelete, current_user: User = Depends(require_create_board)
 ) -> BoardBulkDeleteResult:
     deleted: list[str] = []
     failed: list[BoardBulkDeleteFailure] = []
@@ -351,6 +362,9 @@ async def bulk_delete_boards(
         if name in seen:
             continue
         seen.add(name)
+        if board_service.get_board(name) is not None and not can_edit_board(current_user, name):
+            failed.append(BoardBulkDeleteFailure(name=name, reason="no edit permission"))
+            continue
         try:
             if board_service.delete_board(name):
                 deleted.append(name)
@@ -389,8 +403,9 @@ async def bulk_export_boards(
 
 @router.post("/{name}/clone", response_model=BoardConfig, status_code=status.HTTP_201_CREATED)
 async def clone_board(
-    name: BoardName, data: BoardClone, _: User = Depends(require_create_board)
+    name: BoardName, data: BoardClone, current_user: User = Depends(require_create_board)
 ) -> BoardConfig:
+    _require_board_view(name, current_user)
     try:
         return board_service.clone_board(name, data.new_name, data.alias)
     except ValueError as exc:
@@ -400,8 +415,11 @@ async def clone_board(
 
 @router.post("/import", response_model=BoardConfig, status_code=status.HTTP_201_CREATED)
 async def import_board(
-    data: dict[str, object], overwrite: bool = False, _: User = Depends(require_create_board)
+    data: dict[str, object],
+    overwrite: bool = False,
+    current_user: User = Depends(require_create_board),
 ) -> BoardConfig:
+    _require_overwrite_edit(data, overwrite, current_user)
     try:
         return board_service.import_board(data, overwrite=overwrite)
     except ValueError as exc:
@@ -412,7 +430,7 @@ async def import_board(
 async def import_cfg(
     file: UploadFile = File(...),
     overwrite: bool = False,
-    _: User = Depends(require_create_board),
+    current_user: User = Depends(require_create_board),
 ) -> BoardConfig:
     """Import a legacy .cfg map file and convert it to an OrbVis board."""
     if not file.filename or not file.filename.lower().endswith(".cfg"):
@@ -439,6 +457,7 @@ async def import_cfg(
             data["connection_id"] = real[0]
         elif available:
             data["connection_id"] = available[0]
+    _require_overwrite_edit(data, overwrite, current_user)
     try:
         return board_service.import_board(data, overwrite=overwrite)
     except ValueError as exc:
