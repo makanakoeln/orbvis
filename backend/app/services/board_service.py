@@ -106,7 +106,7 @@ def _replace_key_recursive(obj: object, old: str, new: str) -> bool:
 
 def _board_path(name: str) -> Path:
     """Return the absolute path for a board file, rejecting unsafe names."""
-    if not _NAME_RE.match(name):
+    if not _NAME_RE.fullmatch(name):
         raise ValueError(f"Invalid board name: {name!r}")
     return _boards_dir() / f"{name}.json"
 
@@ -441,7 +441,7 @@ def import_board(data: dict[str, object], *, overwrite: bool = False) -> BoardCo
     # is on disk), so guard the write path here: an unsafe name would pass the
     # cache but make every debounced flush fail in _board_path — the board
     # would silently vanish on restart and be undeletable meanwhile.
-    if not _NAME_RE.match(cfg.name):
+    if not _NAME_RE.fullmatch(cfg.name):
         raise ValueError(
             f"Board name {cfg.name!r} is invalid — only letters, digits, '_' and '-' are allowed"
         )

@@ -197,6 +197,10 @@ class TestImportBoard:
         with pytest.raises(ValueError, match="invalid"):
             board_service.import_board(self._payload("../etc/passwd"))
 
+    def test_import_rejects_a_name_with_a_trailing_newline(self, boards_dir: Path) -> None:
+        with pytest.raises(ValueError, match="invalid"):
+            board_service.import_board(self._payload("imp\n"))
+
 
 class TestReorderBoards:
     def test_updates_sort_order_and_bumps_version(self, boards_dir: Path) -> None:

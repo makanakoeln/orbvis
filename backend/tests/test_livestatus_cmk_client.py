@@ -216,6 +216,20 @@ def test_lql_to_query_roundtrips_lql(fake_cmk_client):
     assert str(ls_mod._lql_to_query(lql)) == lql
 
 
+@pytest.mark.parametrize("line_break", ["\r", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029"])
+def test_lql_to_query_keeps_a_value_with_a_line_break_in_its_header(fake_cmk_client, line_break):
+    lql = f"GET hosts\nColumns: name\nFilter: name = a{line_break}{line_break}GET status\n"
+    assert str(ls_mod._lql_to_query(lql)) == lql
+
+
+def test_auth_user_header_refuses_a_line_break():
+    assert ls_mod._auth_user_header(None) == ""
+    assert ls_mod._auth_user_header("jdoe") == "AuthUser: jdoe\n"
+    for name in ("jdoe\n", "jdoe\rStats: state = 0"):
+        with pytest.raises(ValueError):
+            ls_mod._auth_user_header(name)
+
+
 def test_lql_to_query_falls_back_to_string(fake_cmk_client):
     """No GET line or repeated Columns → keep the raw string (slow but correct)."""
     assert ls_mod._lql_to_query("COMMAND foo").wrapped == "COMMAND foo"

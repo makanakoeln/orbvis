@@ -164,6 +164,13 @@ def test_validate_cookie_unsafe_username(tmp_path, monkeypatch):
     assert validate_checkmk_cookie("../etc/passwd:sess:hash") is None
 
 
+def test_validate_cookie_refuses_a_username_with_a_trailing_newline(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", str(tmp_path))
+    monkeypatch.setattr("app.services.auth_service.settings.checkmk_omd_root", str(tmp_path))
+    cookie = _make_cookie(tmp_path, "alice\n", "sess123")
+    assert validate_checkmk_cookie(cookie) is None
+
+
 def test_validate_cookie_no_auth_secret(tmp_path, monkeypatch):
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", str(tmp_path))
     monkeypatch.setattr("app.services.auth_service.settings.checkmk_omd_root", str(tmp_path))

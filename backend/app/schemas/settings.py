@@ -30,7 +30,7 @@ _COLOR_RE = re.compile(r"^(#[0-9a-fA-F]{6}|transparent)$")
 
 
 def _validate_color(v: object) -> str:
-    if not isinstance(v, str) or not _COLOR_RE.match(v):
+    if not isinstance(v, str) or not _COLOR_RE.fullmatch(v):
         raise ValueError("Use a 6-digit hex code like '#ffffff' or the literal 'transparent'.")
     return v
 

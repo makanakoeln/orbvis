@@ -40,7 +40,7 @@ def _hmac_sha256_hex(secret: bytes, msg: bytes) -> str:
 
 # Checkmk usernames: letters, digits, @, dot, hyphen, underscore.
 # Validated before use in filesystem paths to prevent path traversal.
-_USERNAME_RE = re.compile(r"^[a-zA-Z0-9@._-]+$")
+_USERNAME_RE = re.compile(r"[a-zA-Z0-9@._-]+")
 _SUPPORTED_LANGUAGES = {"en", "de"}
 
 # Timing dummy: derived deterministically from SECRET_KEY so every worker uses
@@ -128,7 +128,7 @@ def get_cmk_language(username: str) -> str | None:
     None if CMK is not configured or the language is unknown/unsupported.
     Fallback on the caller's side should be 'en'.
     """
-    if not settings.checkmk_omd_root or not _USERNAME_RE.match(username):
+    if not settings.checkmk_omd_root or not _USERNAME_RE.fullmatch(username):
         return None
 
     if cmk_integration.available:
@@ -154,7 +154,7 @@ def get_cmk_theme(username: str) -> str | None:
 
     Returns 'light', 'dark', or None when CMK_OMD_ROOT is not configured.
     """
-    if not settings.checkmk_omd_root or not _USERNAME_RE.match(username):
+    if not settings.checkmk_omd_root or not _USERNAME_RE.fullmatch(username):
         return None
 
     if cmk_integration.available:
@@ -195,7 +195,7 @@ def _verify_checkmk_cookie_hmac(cookie_value: str) -> tuple[pathlib.Path, str, s
 
         # Validate username before using it in a filesystem path.
         # An attacker-controlled username with ".." could traverse outside OMD_ROOT.
-        if not _USERNAME_RE.match(username):
+        if not _USERNAME_RE.fullmatch(username):
             logger.warning("SSO: rejecting cookie with unsafe username: %r", username)
             return None
 
@@ -380,7 +380,7 @@ def user_has_two_factor_enabled(username: str) -> bool:
     Returns False in standalone deployments where no OMD root is configured.
     """
     omd_root = settings.checkmk_omd_root
-    if not omd_root or not _USERNAME_RE.match(username):
+    if not omd_root or not _USERNAME_RE.fullmatch(username):
         return False
     return _user_has_two_factor_configured(pathlib.Path(omd_root), username)
 

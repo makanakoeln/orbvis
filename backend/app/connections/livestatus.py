@@ -159,6 +159,16 @@ def _default_site_id(sid: str | None = None) -> str:
     return sid or settings.checkmk_site or "local"
 
 
+def _auth_user_header(auth_user: str | None) -> str:
+    """``AuthUser:`` header for a contact-scoped query; a name that would end
+    the header line early is refused, as the GUI's Livestatus client does."""
+    if not auth_user:
+        return ""
+    if "\n" in auth_user or "\r" in auth_user:
+        raise ValueError("AuthUser must not contain a line break")
+    return f"AuthUser: {auth_user}\n"
+
+
 def _ls_escape(value: str) -> str:
     """Strip newline/carriage-return characters to prevent Livestatus query injection.
 
@@ -685,9 +695,10 @@ def _lql_to_query(lql: str) -> Query:
     """
     from cmk.livestatus_client import Query, QuerySpecification
 
-    # strip("\n"), not strip(): an empty filter value ("Filter: name != \n")
-    # carries a meaningful trailing space on the last line.
-    lines = lql.strip("\n").splitlines()
+    # At "\n" only, as Livestatus ends a line, so a value with another line break
+    # stays in its header; strip("\n"), not strip(), as an empty filter value
+    # ("Filter: name != \n") carries a meaningful trailing space.
+    lines = lql.strip("\n").split("\n")
     if not lines or not lines[0].startswith("GET "):
         return Query(lql)
     columns: list[str] = []
@@ -1941,7 +1952,7 @@ class LivestatusConnection(ConnectionBase):
         """
         from cmk.livestatus_client import LivestatusResponse
 
-        lql = "\n".join(line for line in str(query).splitlines() if not line.startswith("Cache:"))
+        lql = "\n".join(line for line in str(query).split("\n") if not line.startswith("Cache:"))
 
         auth_token = _auth_user_ctx.set(None) if fetch_full_data else None
         try:
@@ -2502,10 +2513,7 @@ class LivestatusConnection(ConnectionBase):
         sync. The client adds OutputFormat/ResponseHeader framing itself, so
         *lql* is the bare query — same contract as ``_run_multisite_sync``.
         """
-        headers = ""
-        auth_user = _auth_user_ctx.get()
-        if auth_user:
-            headers += f"AuthUser: {auth_user}\n"
+        headers = _auth_user_header(_auth_user_ctx.get())
         conn = self._make_singlesite_connection()
         try:
             return list(conn.query(_lql_to_query(lql), add_headers=headers))
@@ -2620,10 +2628,7 @@ class LivestatusConnection(ConnectionBase):
             mc = self._mc
             assert mc is not None  # rebuilt above when missing
 
-            headers = ""
-            auth_user = _auth_user_ctx.get()
-            if auth_user:
-                headers += f"AuthUser: {auth_user}\n"
+            headers = _auth_user_header(_auth_user_ctx.get())
 
             mc.set_only_sites(only_sites)
             try:
