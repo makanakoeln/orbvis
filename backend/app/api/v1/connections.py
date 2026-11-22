@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -50,7 +49,7 @@ from app.schemas.topology import (
     TopologyNode,
 )
 from app.services import connection_service
-from app.services.perfometer_service import metric_titles
+from app.services.perfometer_service import metric_titles, perf_parts
 from app.services.state_service import (
     get_connection,
     get_connection_objects,
@@ -564,10 +563,7 @@ async def get_perf_metrics(
 
 
 def _parse_metric_names(perf_data: str) -> list[str]:
-    return [
-        part[: part.index("=")].strip("'")
-        for part in re.findall(r"(?:'[^']+'|[^\s]+)=[^\s]*", perf_data)
-    ]
+    return [label for label, _ in perf_parts(perf_data)]
 
 
 class MetricPoint(BaseModel):

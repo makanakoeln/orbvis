@@ -40,7 +40,23 @@ class PerfometerResult:
 # Raw perf_data parser (Nagios format)
 # ---------------------------------------------------------------------------
 
-_PERF_RE = re.compile(r"(?:'[^']+'|[^\s]+)=[^\s]*")
+# Each match takes a whole whitespace-separated part, so a long part without
+# a metric is read once instead of being rescanned from every position.
+_PERF_PART_RE = re.compile(r"'[^']*'=\S*|\S+")
+MAX_PERF_DATA_LEN = 65_536
+
+
+def perf_parts(raw: str) -> list[tuple[str, str]]:
+    """Split Nagios perf data into (label, value) pairs; oversized perf data
+    yields no metric."""
+    if len(raw) > MAX_PERF_DATA_LEN:
+        return []
+    parts: list[tuple[str, str]] = []
+    for part in _PERF_PART_RE.findall(raw):
+        label, sep, rest = part.partition("=")
+        if sep:
+            parts.append((label.strip("'"), rest))
+    return parts
 
 
 @dataclass
@@ -55,10 +71,7 @@ class _RawMetric:
 
 def _parse_perf_data(raw: str) -> dict[str, _RawMetric]:
     result: dict[str, _RawMetric] = {}
-    for part in _PERF_RE.findall(raw):
-        eq = part.index("=")
-        label = part[:eq].strip("'")
-        rest = part[eq + 1 :]
+    for label, rest in perf_parts(raw):
         val_str, *rest_parts = rest.split(";")
         m = re.match(r"^(-?[\d.]+)([a-zA-Z%]*)", val_str)
         if not m:

@@ -53,7 +53,12 @@ from app.schemas.state import (
     ObjectState,
     ServicesSummary,
 )
-from app.services.perfometer_service import metric_title, metric_titles, translate_metric_names
+from app.services.perfometer_service import (
+    metric_title,
+    metric_titles,
+    perf_parts,
+    translate_metric_names,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -839,10 +844,7 @@ def _perf_metric_names(perf_data: str) -> list[str]:
 def _parse_metrics_from_perf(perf_data: str) -> list[_MetricInfo]:
     """Parse perf_data string into [{label, unit}] for rrddata queries."""
     results: list[_MetricInfo] = []
-    for part in re.findall(r"(?:'[^']+'|[^\s]+)=\S*", perf_data):
-        eq = part.index("=")
-        label = part[:eq].strip("'")
-        rest = part[eq + 1 :]
+    for label, rest in perf_parts(perf_data):
         # Extract unit from the value part (digits/dots/minus, then unit letters)
         m = re.match(r"[-\d.]+([a-zA-Z%]*)", rest.split(";")[0])
         unit = m.group(1) if m else ""
@@ -1566,10 +1568,7 @@ class LivestatusConnection(ConnectionBase):
                 perf_data, check_command = await self.get_service_perf_and_cmd(host, service)
             else:
                 perf_data, check_command = (await self.get_host_state(host)).perf_data or "", ""
-            metrics = {
-                part[: part.index("=")].strip("'")
-                for part in re.findall(r"(?:'[^']+'|[^\s]+)=[^\s]*", perf_data)
-            }
+            metrics = {label for label, _ in perf_parts(perf_data)}
             name_map = translate_metric_names(perf_data, check_command)
             return _match_graphs(metrics, name_map)
         except Exception as exc:

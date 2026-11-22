@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.services.perfometer_service import (
+    MAX_PERF_DATA_LEN,
     RegisteredUnit,
     _compute_simple_row,
     _compute_simple_side,
@@ -28,6 +29,7 @@ from app.services.perfometer_service import (
     _trim,
     metric_titles,
     metric_unit_formats,
+    perf_parts,
 )
 
 
@@ -81,6 +83,23 @@ class TestParsePerfData:
 
     def test_non_numeric_value_is_skipped(self) -> None:
         assert _parse_perf_data("status=abc") == {}
+
+
+class TestPerfParts:
+    def test_skips_parts_without_a_metric(self) -> None:
+        assert perf_parts("OK [check_cpu] load1=0.5") == [("load1", "0.5")]
+
+    def test_reads_an_unmatched_quote_as_part_of_its_word(self) -> None:
+        assert [label for label, _ in perf_parts("'unclosed a=1 'b c'=2")] == ["a", "b c"]
+
+    def test_splits_at_the_first_equals_sign(self) -> None:
+        assert perf_parts("a=1=2") == [("a", "1=2")]
+
+    def test_long_part_without_a_metric_is_parsed_in_linear_time(self) -> None:
+        assert perf_parts("a" * (MAX_PERF_DATA_LEN - 1)) == []
+
+    def test_oversized_perf_data_yields_no_metric(self) -> None:
+        assert perf_parts("a=1 " + "x" * MAX_PERF_DATA_LEN) == []
 
 
 class TestTrim:

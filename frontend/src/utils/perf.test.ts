@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { fmtSI, getMetric, parsePerfData, utilPercent } from './perf'
+import { MAX_PERF_DATA_LEN, fmtSI, getMetric, parsePerfData, utilPercent } from './perf'
 
 describe('parsePerfData', () => {
   it('returns empty array for empty string', () => {
@@ -42,6 +42,22 @@ describe('parsePerfData', () => {
     const result = parsePerfData('usage=75%')
     expect(result[0]!.value).toBe(75)
     expect(result[0]!.unit).toBe('%')
+  })
+
+  it('skips the parts that carry no metric', () => {
+    expect(parsePerfData('OK [check_cpu] load1=0.5').map((m) => m.label)).toEqual(['load1'])
+  })
+
+  it('reads an unmatched quote as part of its word', () => {
+    expect(parsePerfData("'unclosed a=1 'b c'=2").map((m) => m.label)).toEqual(['a', 'b c'])
+  })
+
+  it('parses a long part without a metric in linear time', () => {
+    expect(parsePerfData('a'.repeat(MAX_PERF_DATA_LEN - 1))).toEqual([])
+  })
+
+  it('yields no metric for oversized perf data', () => {
+    expect(parsePerfData('a=1 ' + 'x'.repeat(MAX_PERF_DATA_LEN))).toEqual([])
   })
 })
 
