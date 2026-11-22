@@ -89,7 +89,7 @@ describe('AggregationSubtree interaction', () => {
     await wrapper.find('.orb-aggr-subtree__node').trigger('mouseenter')
     const events = wrapper.emitted('node-enter')
     expect(events).toHaveLength(1)
-    const [obj, state] = events![0] as [{ host_name: string }, { state: string }]
+    const [obj, state] = events![0]!
     expect(obj.host_name).toBe('web01')
     expect(state.state).toBe('CRITICAL')
   })
