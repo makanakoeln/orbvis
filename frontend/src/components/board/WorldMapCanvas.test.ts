@@ -196,6 +196,35 @@ describe('WorldMapCanvas', () => {
     expect(html).toContain('berlin-host @ &lt;b&gt;R12&lt;/b&gt;')
   })
 
+  it('keeps stored style values and ids inside their marker attributes', async () => {
+    const payload = 'red" onmouseover="alert(1)'
+    const base = sampleConfig().objects[0]!
+    const config: BoardConfig = {
+      ...sampleConfig(),
+      objects: [
+        {
+          ...base,
+          id: 'h1" onclick="alert(1)',
+          label: { show: true, x: 0, y: 0, size: 11, color: payload, background: payload }
+        },
+        {
+          ...base,
+          id: 't1',
+          type: 'textbox',
+          host_name: '',
+          textbox_background: payload,
+          textbox_border: payload,
+          label: { show: true, x: 0, y: 0, size: 11, color: payload, background: 'transparent' }
+        }
+      ]
+    }
+    const doc = new DOMParser().parseFromString(await markerHtml(config), 'text/html')
+    expect(doc.querySelectorAll('[onmouseover], [onclick]')).toHaveLength(0)
+    expect(doc.querySelector('[data-object-id]')?.getAttribute('data-object-id')).toBe(
+      'h1" onclick="alert(1)'
+    )
+  })
+
   it('unmounts cleanly even before the async mount setup resolved', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)

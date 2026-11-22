@@ -36,10 +36,31 @@ def _accept_legacy_backend_id(data: object) -> object:
 _COLOR_RE = re.compile(r"^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,32}|transparent)$")
 
 
+# CSS rgb()/rgba(), as legacy boards carry them (NagVis textboxes' inline HTML).
+_RGB_RE = re.compile(
+    r"rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*([0-9.]+)(%?)\s*)?\)"
+)
+
+
+def _rgb_to_hex(value: str) -> str:
+    """``rgb(...)``/``rgba(...)`` as the hex color it names; any other value as is."""
+    if (match := _RGB_RE.fullmatch(value.strip())) is None:
+        return value
+    red, green, blue = (min(int(channel), 255) for channel in match.group(1, 2, 3))
+    color = f"#{red:02x}{green:02x}{blue:02x}"
+    if (alpha := match.group(4)) is None:
+        return color
+    try:
+        opacity = float(alpha) / 100 if match.group(5) else float(alpha)
+    except ValueError:
+        return value
+    return f"{color}{round(min(max(opacity, 0.0), 1.0) * 255):02x}"
+
+
 def _validate_color(value: str | None) -> str | None:
     if value is None or value == "":
         return value
-    s = value.strip()
+    s = _rgb_to_hex(value).strip()
     if not _COLOR_RE.fullmatch(s):
         raise ValueError(f"invalid color value: {value!r}")
     return s
@@ -57,7 +78,20 @@ def _coerce_color(value: object) -> object:
         return value
     if not isinstance(value, str):
         return None
-    return value if _COLOR_RE.fullmatch(value.strip()) else None
+    try:
+        return _validate_color(value)
+    except ValueError:
+        return None
+
+
+def _color_or(default: str) -> BeforeValidator:
+    return BeforeValidator(lambda v: _coerce_color(v) or default)
+
+
+# Stored and loaded boards: a bad color is dropped so a legacy board still loads.
+CoercedColor = Annotated[str | None, BeforeValidator(_coerce_color)]
+# API payloads that set a single color: a bad one is refused.
+StrictColor = Annotated[str | None, BeforeValidator(_validate_color)]
 
 
 ObjectType = Literal[
@@ -168,8 +202,10 @@ class LabelConfig(BaseModel):
     x: int = 0
     y: int = 0
     size: int = 11
-    color: str = "#ffffff"
-    background: str = "transparent"
+    # Coerced rather than refused: LabelConfig is both stored and sent, and the
+    # value lands in inline styles (Leaflet markers build HTML strings).
+    color: Annotated[str, _color_or("#ffffff")] = "#ffffff"
+    background: Annotated[str, _color_or("transparent")] = "transparent"
     # NagVis label_width — fixed pixel width that wraps long labels.
     width: int | None = None
     weight: Literal["normal", "bold"] | None = None
@@ -386,10 +422,10 @@ class BoardObject(BaseModel):
     exclude_member_states: str | None = None
     label: LabelConfig | None = Field(default_factory=LabelConfig)
     display: DisplayConfig | None = Field(default_factory=DisplayConfig)
-    label_border: str | None = None
+    label_border: CoercedColor = None
     label_maxlen: int | None = None
-    textbox_background: str | None = None
-    textbox_border: str | None = None
+    textbox_background: CoercedColor = None
+    textbox_border: CoercedColor = None
     textbox_width: int | None = None
     textbox_height: int | None = None
     graph_url: str | None = None
@@ -466,7 +502,7 @@ class BoardConfig(BaseModel):
     label_show_override: bool | None = None
     label_template: str | None = None
     background_image: AssetRef = None
-    background_color: str | None = None
+    background_color: CoercedColor = None
     # Default keeps existing boards on the OrbVis renderer; "nagvis_classic"
     # opts an imported board into top-left anchoring + flat styling.
     render_mode: RenderMode = "default"
@@ -493,7 +529,7 @@ class BoardCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_\-]+$")
     alias: str = ""
     background_image: AssetRef = None
-    background_color: str | None = None
+    background_color: StrictColor = None
     icon_size: int | None = None
     connection_id: str = "live_1"
     view: BoardView = Field(default_factory=StaticView)
@@ -506,7 +542,7 @@ class BoardUpdate(BaseModel):
 
     alias: str | None = None
     background_image: AssetRef = None
-    background_color: str | None = None
+    background_color: StrictColor = None
     icon_size: int | None = None
     connection_id: str | None = None
     view: BoardView | None = None
@@ -602,10 +638,10 @@ class BoardObjectUpdate(BaseModel):
     exclude_member_states: str | None = None
     label: LabelConfig | None = None
     display: DisplayConfig | None = None
-    label_border: str | None = None
+    label_border: StrictColor = None
     label_maxlen: int | None = None
-    textbox_background: str | None = None
-    textbox_border: str | None = None
+    textbox_background: StrictColor = None
+    textbox_border: StrictColor = None
     textbox_width: int | None = None
     textbox_height: int | None = None
     graph_url: str | None = None

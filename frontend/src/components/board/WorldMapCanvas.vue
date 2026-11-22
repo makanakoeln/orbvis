@@ -31,6 +31,7 @@ import type {
   WorldmapView
 } from '@/types/api'
 import { imageAssetUrl } from '@/utils/assetUrl'
+import { cssColor } from '@/utils/cssColor'
 import { type GroupMember, applyGroupDelta, collectGroupMembers } from '@/utils/groupDrag'
 import { getBoardObjectName } from '@/utils/naming'
 import {
@@ -136,11 +137,13 @@ let _tbResize: {
 function makeTextboxIcon(obj: BoardObjectType, selected: boolean): L.DivIcon {
   const label = obj.label
   const text = escapeHtml(label?.text || 'Text').replace(/\n/g, '<br>')
-  const bg = obj.textbox_background
+  const bg = cssColor(obj.textbox_background, '')
   const hasCustomBg = !!bg && bg !== 'transparent'
-  const border = obj.textbox_border
+  const border = cssColor(obj.textbox_border, '')
   const color =
-    label?.color && label.color !== '#ffffff' && label.color !== '#FFFFFF' ? label.color : '#f8fafc'
+    label?.color && label.color !== '#ffffff' && label.color !== '#FFFFFF'
+      ? cssColor(label.color, '#f8fafc')
+      : '#f8fafc'
   const resizing = _tbResize?.id === obj.id ? _tbResize : null
   const w = resizing ? resizing.w : obj.textbox_width
   const h = resizing ? resizing.h : obj.textbox_height
@@ -162,11 +165,11 @@ function makeTextboxIcon(obj: BoardObjectType, selected: boolean): L.DivIcon {
   ].join('')
   const handle =
     props.editMode && !props.preview
-      ? `<div class="orb-wm-resize" data-resize-id="${obj.id}" title="Resize" style="position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:se-resize;background:rgba(34,197,94,0.85);border-top-left-radius:4px;pointer-events:auto;"></div>`
+      ? `<div class="orb-wm-resize" data-resize-id="${escapeHtml(obj.id)}" title="Resize" style="position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:se-resize;background:rgba(34,197,94,0.85);border-top-left-radius:4px;pointer-events:auto;"></div>`
       : ''
   return L.divIcon({
     className: '',
-    html: `<div data-object-id="${obj.id}" style="${styles}">${text}${handle}</div>`,
+    html: `<div data-object-id="${escapeHtml(obj.id)}" style="${styles}">${text}${handle}</div>`,
     iconSize: w && h ? [w, h] : undefined,
     iconAnchor: [0, 0]
   })
@@ -250,7 +253,7 @@ function makeDivIcon(obj: BoardObjectType): L.DivIcon {
   let iconHtml: string
   if (textOnly) {
     const stateBg = !!obj.display?.state_background
-    const txtColor = obj.display?.text_color || (stateBg ? stateTextColor(objState) : color)
+    const txtColor = cssColor(obj.display?.text_color, stateBg ? stateTextColor(objState) : color)
     const txtSize = obj.label?.size ?? Math.max(12, Math.round(size * 0.5))
     const selRing = selected ? 'outline:2px solid #4ade80;outline-offset:2px;' : ''
     const stateBorder = obj.display?.state_border ? `border: 2px solid ${color};` : ''
@@ -268,7 +271,7 @@ function makeDivIcon(obj: BoardObjectType): L.DivIcon {
       ">${escapedName}</div>`
   } else if (iconFile) {
     const outline = selected ? 'filter: drop-shadow(0 0 6px #4ade80);' : ''
-    iconHtml = `<img src="${imageAssetUrl(iconFile)}" style="width:${size}px;height:${size}px;object-fit:contain;display:block;${outline}" />`
+    iconHtml = `<img src="${escapeHtml(imageAssetUrl(iconFile))}" style="width:${size}px;height:${size}px;object-fit:contain;display:block;${outline}" />`
   } else {
     iconHtml = `<div style="
         width: ${size}px; height: ${size}px;
@@ -296,8 +299,8 @@ function makeDivIcon(obj: BoardObjectType): L.DivIcon {
     : ''
 
   const labelSize = obj.label?.size ?? 11
-  const labelColor = obj.label?.color || 'white'
-  const labelBg = obj.label?.background
+  const labelColor = cssColor(obj.label?.color, 'white')
+  const labelBg = cssColor(obj.label?.background, '')
   const labelBgStyle =
     labelBg && labelBg !== 'transparent'
       ? `background:${labelBg};padding:1px 5px;border-radius:3px;`
@@ -332,7 +335,7 @@ function makeDivIcon(obj: BoardObjectType): L.DivIcon {
   const selWrap = selected
     ? 'outline:3px dashed #4ade80;outline-offset:5px;border-radius:9px;box-shadow:0 0 0 4px #fff,0 0 0 7px rgba(0,0,0,0.8),0 0 14px 5px rgba(0,0,0,0.55);'
     : ''
-  const wrappedIcon = `<div data-object-id="${obj.id}" style="position:relative;display:inline-block;${selWrap}">${iconHtml}${ackBadge}${downtimeBadge}${labelHtml}</div>`
+  const wrappedIcon = `<div data-object-id="${escapeHtml(obj.id)}" style="position:relative;display:inline-block;${selWrap}">${iconHtml}${ackBadge}${downtimeBadge}${labelHtml}</div>`
 
   return L.divIcon({
     className: '',
@@ -477,7 +480,7 @@ function makeHandleIcon(color: string): L.DivIcon {
   if (cached) return cached
   const icon = L.divIcon({
     className: '',
-    html: `<div style="width:10px;height:10px;background:${color};border:2px solid white;border-radius:50%;box-shadow:0 1px 3px rgba(0,0,0,.5)"></div>`,
+    html: `<div style="width:10px;height:10px;background:${cssColor(color, '#888')};border:2px solid white;border-radius:50%;box-shadow:0 1px 3px rgba(0,0,0,.5)"></div>`,
     iconSize: [10, 10],
     iconAnchor: [5, 5]
   })
@@ -508,10 +511,9 @@ function makeArrowIcon(color: string, deg: number): L.DivIcon {
 }
 
 function makeLineLabelIcon(text: string, label: LabelConfig): L.DivIcon {
-  const color = label.color || 'white'
+  const color = cssColor(label.color, 'white')
   const size = label.size || 11
-  const bg =
-    label.background && label.background !== 'transparent' ? label.background : 'transparent'
+  const bg = cssColor(label.background, 'transparent')
   const shadow =
     bg === 'transparent'
       ? 'text-shadow: -1px -1px 0 rgba(0,0,0,0.85), 1px -1px 0 rgba(0,0,0,0.85), -1px 1px 0 rgba(0,0,0,0.85), 1px 1px 0 rgba(0,0,0,0.85);'
