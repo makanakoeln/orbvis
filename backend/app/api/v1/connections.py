@@ -42,6 +42,7 @@ from app.schemas.connection import (
     ConnectionCreate,
     ConnectionUpdate,
     _redact,
+    keep_stored_secrets,
 )
 from app.schemas.state import ObjectDetails
 from app.schemas.topology import (
@@ -164,7 +165,10 @@ if FORM_SPECS_AVAILABLE:
             updated = form_data_to_config(form_data, existing=existing, connection_id=connection_id)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
-        result = connection_service.update(connection_id, updated)
+        try:
+            result = connection_service.update(connection_id, updated)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
         if result is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found"
@@ -201,13 +205,16 @@ async def update_backend(
     payload = data.model_dump()
     # Frontend echoes the redaction sentinel back unchanged when the admin did
     # not retype the secret — keep the previously stored value in that case.
-    if payload.get("automation_secret") == REDACTED_SECRET:
-        payload["automation_secret"] = existing.automation_secret
-    if payload.get("icinga2_password") == REDACTED_SECRET:
-        payload["icinga2_password"] = existing.icinga2_password
+    try:
+        keep_stored_secrets(payload, existing)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
     updated = ConnectionConfig(id=connection_id, **payload)
-    result = connection_service.update(connection_id, updated)
+    try:
+        result = connection_service.update(connection_id, updated)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found")
     _invalidate_topology_cache(connection_id)

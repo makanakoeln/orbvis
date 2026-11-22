@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from cmk.livestatus_client import MultiSiteConnection, Query, SingleSiteConnection
@@ -45,6 +46,7 @@ from app.integrations import checkmk as _cmk_integration
 from app.integrations import checkmk_sites as _cmk_sites
 from app.integrations.checkmk import FolderScope
 from app.integrations.cmk_plugins import load_cmk_graphing_data
+from app.schemas._validators import credentialed_url_allowed, is_loopback_host, normalize_host
 from app.schemas.board import AggregationInfo, AggregationNode
 from app.schemas.state import (
     CommentInfo,
@@ -77,6 +79,22 @@ class LivestatusProtocolError(RuntimeError):
 # ``AuthUser: <username>`` so Livestatus only returns objects the user
 # is a contact for (contact-group filtering).
 _auth_user_ctx: ContextVar[str | None] = ContextVar("_auth_user_ctx", default=None)
+
+
+def _site_ca_file() -> str | None:
+    if not settings.checkmk_omd_root:
+        return None
+    return str(Path(settings.checkmk_omd_root) / "var" / "ssl" / "ca-certificates.crt")
+
+
+# Read again once Activate Changes wrote the site's trusted authorities anew.
+@lru_cache(maxsize=1)
+def _trusted_cas(ca_file: str, _mtime: int) -> ssl.SSLContext:
+    # The site's authorities on top of the system's, hostname matching kept.
+    context = ssl.create_default_context()
+    context.load_verify_locations(ca_file)
+    return context
+
 
 # The requesting user's SETUP-folder read visibility, used by ``get_folder_tree``
 # to mark which (otherwise unscoped) folders the user may see. Distinct from
@@ -937,6 +955,7 @@ class LivestatusConnection(ConnectionBase):
         self._automation_user = automation_user
         self._automation_secret = automation_secret
         self._verify_ssl = verify_ssl
+        self._unbound_credentials_logged = False
         self._semaphore = asyncio.Semaphore(settings.connection_pool_size)
         # Separate, tighter cap on bulk-services fan-out so 500-host top-K
         # fetches don't blast the unix-socket listen backlog (EAGAIN). Held
@@ -989,11 +1008,7 @@ class LivestatusConnection(ConnectionBase):
         self._ss_socketurl = f"tcp:{host}:{port}" if host else f"unix:{socket_path}"
         # Explicit because the client's verify=True fallback reads $OMD_ROOT
         # from the environment, which OrbVis does not rely on.
-        self._ss_ca_file: str | None = (
-            str(Path(settings.checkmk_omd_root) / "var" / "ssl" / "ca-certificates.crt")
-            if settings.checkmk_omd_root
-            else None
-        )
+        self._ss_ca_file: str | None = _site_ca_file()
         if self._use_cmk_client:
             logger.info("Livestatus single-site via cmk.livestatus_client (%s)", self._ss_socketurl)
 
@@ -1613,7 +1628,7 @@ class LivestatusConnection(ConnectionBase):
         if visible is None:
             return MetricHistoryResult()
         perf_data, check_command = visible
-        if self._checkmk_url and self._automation_user and self._automation_secret:
+        if self._cmk_base_and_auth() is not None:
             return await self._fetch_cmk_graph_history(host, service, perf_data, start, end)
         return await self._fetch_rrddata_history(
             host, service, perf_data, check_command, start, end
@@ -1665,7 +1680,7 @@ class LivestatusConnection(ConnectionBase):
         series: dict[str, list[tuple[float, float, str]]] = {}
         titles: dict[str, str] = {}
         try:
-            async with httpx.AsyncClient(verify=self._verify_ssl, timeout=self._timeout) as client:
+            async with self._rest_client(base_url) as client:
                 for metric_id in metric_names[:5]:
                     body = {
                         "time_range": {"start": start_dt, "end": end_dt},
@@ -1730,7 +1745,7 @@ class LivestatusConnection(ConnectionBase):
         # columns in the JSON body.
         url = base_url + "/api/1.0/domain-types/service/collections/all"
         try:
-            async with httpx.AsyncClient(verify=self._verify_ssl, timeout=self._timeout) as client:
+            async with self._rest_client(base_url) as client:
                 resp = await client.post(
                     url,
                     headers={
@@ -1875,15 +1890,44 @@ class LivestatusConnection(ConnectionBase):
         """
         if not (self._checkmk_url and self._automation_user and self._automation_secret):
             return None
+        if not credentialed_url_allowed(self._checkmk_url, self._host):
+            if not self._unbound_credentials_logged:
+                self._unbound_credentials_logged = True
+                logger.warning(
+                    "Not sending REST API credentials to Checkmk URL %r: it must be a path "
+                    "on this site (/<site>/check_mk) or name the connection's host",
+                    self._checkmk_url,
+                )
+            return None
         cmk_url = self._checkmk_url.rstrip("/")
         if cmk_url.startswith("/"):
             cmk_url = "http://127.0.0.1" + cmk_url
         return cmk_url, f"Bearer {self._automation_user} {self._automation_secret}"
 
-    def _cmk_rest_base(self) -> str | None:
-        """Return the Checkmk REST API base, or None if not configured for REST calls."""
-        base_auth = self._cmk_base_and_auth()
-        return None if base_auth is None else base_auth[0] + "/api/1.0"
+    def _rest_client(self, base_url: str) -> httpx.AsyncClient:
+        """A client for the Checkmk GUI at *base_url*.
+
+        The own site is reached directly, past any proxy the environment names;
+        another site through that proxy, as Checkmk's own calls to remote sites.
+        """
+        return httpx.AsyncClient(
+            verify=self._rest_tls,
+            timeout=self._timeout,
+            trust_env=not is_loopback_host(normalize_host(urlsplit(base_url).hostname or "")),
+        )
+
+    @property
+    def _rest_tls(self) -> ssl.SSLContext | bool:
+        """The site's trusted certificate authorities on top of the system's."""
+        if not self._verify_ssl:
+            return False
+        if not self._ss_ca_file:
+            return True
+        try:
+            mtime = Path(self._ss_ca_file).stat().st_mtime_ns
+        except OSError:
+            return True
+        return _trusted_cas(self._ss_ca_file, mtime)
 
     async def _cmk_rest(
         self,
@@ -1893,13 +1937,13 @@ class LivestatusConnection(ConnectionBase):
         json: dict[str, object] | None = None,
     ) -> dict[str, object] | None:
         """Call a Checkmk REST endpoint and return parsed JSON; None on any failure."""
-        base = self._cmk_rest_base()
-        if base is None:
+        base_auth = self._cmk_base_and_auth()
+        if base_auth is None:
             return None
-        url = base + path
-        auth = f"Bearer {self._automation_user} {self._automation_secret}"
+        base_url, auth = base_auth
+        url = base_url + "/api/1.0" + path
         try:
-            async with httpx.AsyncClient(verify=self._verify_ssl, timeout=self._timeout) as client:
+            async with self._rest_client(base_url) as client:
                 resp = await client.request(
                     method,
                     url,
@@ -2116,7 +2160,7 @@ class LivestatusConnection(ConnectionBase):
         cmk_url, auth = base_auth
         url = cmk_url + path
         try:
-            async with httpx.AsyncClient(verify=self._verify_ssl, timeout=self._timeout) as client:
+            async with self._rest_client(cmk_url) as client:
                 resp = await client.get(
                     url,
                     params=params,
@@ -2667,6 +2711,11 @@ class LivestatusConnection(ConnectionBase):
         if not self._tls_verify:
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
+            return ctx
+        ca_file = _site_ca_file()
+        if ca_file:
+            with contextlib.suppress(OSError, ssl.SSLError):
+                ctx.load_verify_locations(ca_file)
         return ctx
 
     async def _open_connection(

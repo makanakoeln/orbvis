@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.schemas._validators import credentialed_url_allowed, normalize_host
 
 # Hosts that should never be reached via the credentialed outbound HTTP path:
 # cloud-provider metadata services that would happily hand back IAM tokens to
@@ -63,9 +65,8 @@ def _validate_safe_url(value: str | None) -> str | None:
         raise ValueError(f"Unsupported URL scheme: {parsed.scheme!r}")
     if parsed.username or parsed.password:
         raise ValueError("URL must not contain userinfo")
-    host = (parsed.hostname or "").lower()
-    if host in _BLOCKED_HOSTS:
-        raise ValueError(f"Host {host!r} is blocked")
+    if normalize_host(parsed.hostname or "") in _BLOCKED_HOSTS:
+        raise ValueError("URL host is blocked")
     return s
 
 
@@ -74,8 +75,56 @@ def _validate_safe_url(value: str | None) -> str | None:
 # case (see app.api.v1.connections.update_backend).
 REDACTED_SECRET = "***REDACTED***"
 
+# A stored secret is kept only while it still goes where it went when it was
+# entered: the URL and user it authenticates against.
+_SECRET_TARGETS: dict[str, tuple[str, str]] = {
+    "automation_secret": ("checkmk_url", "automation_user"),
+    "icinga2_password": ("icinga2_url", "icinga2_username"),
+}
+
+
+def keep_stored_secrets(payload: dict[str, object], existing: ConnectionConfig) -> None:
+    """Replace echoed redaction sentinels in *payload* with the stored secrets.
+
+    Raises ``ValueError`` when the sentinel comes with a changed target, so a
+    secret can never be sent to a URL it was not entered for.
+    """
+    for field, targets in _SECRET_TARGETS.items():
+        if payload.get(field) != REDACTED_SECRET:
+            continue
+        if any(_norm(payload.get(t)) != _norm(getattr(existing, t)) for t in targets):
+            raise ValueError(
+                f"Enter {field} again: the stored one is only kept while "
+                f"{' and '.join(targets)} stay unchanged"
+            )
+        payload[field] = getattr(existing, field)
+
+
+def require_bound_credentials(cfg: ConnectionConfig) -> None:
+    """Refuse REST credentials that would go anywhere but the connection's site.
+
+    Checked when a connection is saved; a stored one that predates the rule
+    keeps loading, and its client simply sends no credentials.
+    """
+    if (
+        cfg.checkmk_url
+        and cfg.automation_user
+        and cfg.automation_secret
+        and not credentialed_url_allowed(cfg.checkmk_url, cfg.host)
+    ):
+        raise ValueError(
+            "With REST API credentials, the Checkmk URL must be a path on this site "
+            "or name the connection's host"
+        )
+
+
+def _norm(value: object) -> str:
+    return str(value or "").strip().rstrip("/")
+
 
 class ConnectionConfig(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     id: str = Field(..., max_length=64, pattern=r"^[a-zA-Z0-9_\-]+$")
     type: Literal["livestatus", "icinga2", "test"] = "livestatus"
     label: str = Field(default="", max_length=200)
@@ -97,11 +146,11 @@ class ConnectionConfig(BaseModel):
     timeout: float = Field(default=10.0, ge=0.1, le=300.0)
     checkmk_url: str | None = Field(default=None, description="e.g. /<site>/check_mk")
     automation_user: str | None = Field(default=None, max_length=200)
-    automation_secret: str | None = Field(default=None, max_length=512)
+    automation_secret: str | None = Field(default=None, max_length=512, repr=False)
     # Icinga2 REST API connection
     icinga2_url: str | None = Field(default=None, description="e.g. https://<host>:5665")
     icinga2_username: str | None = Field(default=None, max_length=200)
-    icinga2_password: str | None = Field(default=None, max_length=512)
+    icinga2_password: str | None = Field(default=None, max_length=512, repr=False)
     icinga2_verify_ssl: bool = True
 
     @field_validator("checkmk_url", "icinga2_url")
@@ -152,6 +201,8 @@ ConnectionCreate = ConnectionConfig
 class ConnectionUpdate(BaseModel):
     """Full replacement of all mutable fields (id stays fixed)."""
 
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     type: Literal["livestatus", "icinga2", "test"] = "livestatus"
     label: str = Field(default="", max_length=200)
     socket_path: str | None = Field(default=None, max_length=512)
@@ -162,10 +213,10 @@ class ConnectionUpdate(BaseModel):
     timeout: float = Field(default=10.0, ge=0.1, le=300.0)
     checkmk_url: str | None = None
     automation_user: str | None = Field(default=None, max_length=200)
-    automation_secret: str | None = Field(default=None, max_length=512)
+    automation_secret: str | None = Field(default=None, max_length=512, repr=False)
     icinga2_url: str | None = None
     icinga2_username: str | None = Field(default=None, max_length=200)
-    icinga2_password: str | None = Field(default=None, max_length=512)
+    icinga2_password: str | None = Field(default=None, max_length=512, repr=False)
     icinga2_verify_ssl: bool = True
 
     @field_validator("checkmk_url", "icinga2_url")

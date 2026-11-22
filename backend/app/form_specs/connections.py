@@ -15,7 +15,7 @@ import os
 from typing import Literal
 
 from app.form_specs import OrbDictGroup
-from app.schemas.connection import REDACTED_SECRET, ConnectionConfig
+from app.schemas.connection import ConnectionConfig, keep_stored_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -395,10 +395,7 @@ def form_data_to_config(
     for pwd_field in ("automation_secret", "icinga2_password"):
         raw[pwd_field] = _unwrap_password(raw.get(pwd_field))
     if existing is not None:
-        if raw.get("automation_secret") == REDACTED_SECRET:
-            raw["automation_secret"] = existing.automation_secret
-        if raw.get("icinga2_password") == REDACTED_SECRET:
-            raw["icinga2_password"] = existing.icinga2_password
+        keep_stored_secrets(raw, existing)
     return ConnectionConfig.model_validate(raw)
 
 

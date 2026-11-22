@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import functools
 import re
+import socket
 from collections.abc import Callable
+from ipaddress import ip_address
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from pydantic import AfterValidator
 
@@ -119,3 +123,51 @@ def validate_asset_ref(value: str | None) -> str | None:
 coerce_asset_ref = _lenient(validate_asset_ref)
 
 AssetRef = Annotated[str | None, AfterValidator(validate_asset_ref)]
+
+
+def normalize_host(hostname: str) -> str:
+    """One spelling of a host: lowercase, no trailing dot, IP literals canonical."""
+    host = hostname.strip().lower().rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return host
+    mapped = getattr(address, "ipv4_mapped", None)
+    return str(mapped or address)
+
+
+def is_loopback_host(host: str) -> bool:
+    """Whether a host spelled as :func:`normalize_host` gives it names this machine."""
+    try:
+        return host == "localhost" or ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@functools.cache
+def _own_host_names() -> frozenset[str]:
+    names = {socket.gethostname(), socket.getfqdn()}
+    return frozenset(normalize_host(n) for n in names if n)
+
+
+def is_own_host(host: str) -> bool:
+    """Whether a host spelled as :func:`normalize_host` names this machine."""
+    return is_loopback_host(host) or host in _own_host_names()
+
+
+def credentialed_url_allowed(url: str, peer_host: str | None) -> bool:
+    """Whether a connection's REST credentials may be sent to *url*.
+
+    A path on this site always may. An absolute URL must name the connection's
+    Livestatus host, or this machine (by a loopback address or its own host
+    name) for a connection without one.
+    """
+    url = url.strip()
+    if url.startswith("/") and not url.replace("\\", "/").startswith("//"):
+        return True
+    host = normalize_host(urlsplit(url).hostname or "")
+    if not peer_host:
+        return is_own_host(host)
+    return host == normalize_host(peer_host)

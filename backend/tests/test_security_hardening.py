@@ -593,7 +593,7 @@ class TestMetricHistoryScope:
     def _rest_connection() -> LivestatusConnection:
         return LivestatusConnection(
             socket_path="/dev/null",
-            checkmk_url="https://cmk.example/site/check_mk",
+            checkmk_url="/site/check_mk",
             automation_user="automation",
             automation_secret="secret",
         )

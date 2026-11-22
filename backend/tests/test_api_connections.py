@@ -9,7 +9,7 @@ import pytest
 from app.api.v1 import connections as connections_api
 from app.api.v1.connections import _parse_metric_names
 from app.schemas.state import ServicesSummary
-from app.services import state_service
+from app.services import connection_service, state_service
 
 
 def _patch(monkeypatch, tmp_path):
@@ -180,10 +180,66 @@ async def test_update_backend_preserves_secret_when_redacted_sent(
     assert response.status_code == 200
     # The redacted sentinel was preserved server-side; reload via service to
     # confirm the on-disk value is still the original.
-    from app.services import connection_service
-
     cfg = next(b for b in connection_service.load_all() if b.id == "live_1")
     assert cfg.automation_secret == "real-secret"
+
+
+_CREDENTIALED = {
+    **_SAMPLE_BACKEND,
+    "checkmk_url": "/site/check_mk",
+    "automation_user": "automation",
+    "automation_secret": "real-secret",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [{"checkmk_url": "/other/check_mk"}, {"automation_user": "someone-else"}],
+)
+async def test_update_refuses_to_keep_a_secret_for_a_changed_target(
+    client, admin_token, tmp_path, monkeypatch, change
+):
+    _patch(monkeypatch, tmp_path)
+    auth = {"Authorization": f"Bearer {admin_token}"}
+    await client.post("/api/v1/connections", json=_CREDENTIALED, headers=auth)
+    payload = {**_CREDENTIALED, **change, "automation_secret": "***REDACTED***"}
+    payload.pop("id")
+    response = await client.put("/api/v1/connections/live_1", json=payload, headers=auth)
+    assert response.status_code == 400
+    cfg = next(b for b in connection_service.load_all() if b.id == "live_1")
+    assert cfg.checkmk_url == "/site/check_mk"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url", ["https://evil.example/site/check_mk", "//evil.example/site", "http://10.0.0.9/s"]
+)
+async def test_credentials_are_only_saved_for_the_own_site(
+    client, admin_token, tmp_path, monkeypatch, url
+):
+    _patch(monkeypatch, tmp_path)
+    response = await client.post(
+        "/api/v1/connections",
+        json={**_CREDENTIALED, "checkmk_url": url},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert response.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_credentials_may_name_the_connection_host(client, admin_token, tmp_path, monkeypatch):
+    _patch(monkeypatch, tmp_path)
+    payload = {
+        **_CREDENTIALED,
+        "socket_path": None,
+        "host": "Remote.Example.",
+        "checkmk_url": "https://remote.example/site/check_mk",
+    }
+    response = await client.post(
+        "/api/v1/connections", json=payload, headers={"Authorization": f"Bearer {admin_token}"}
+    )
+    assert response.status_code == 201
 
 
 @pytest.mark.asyncio

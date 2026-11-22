@@ -12,9 +12,11 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pydantic import ValidationError
+
 from app.connections.base import topology_problem_rank
 from app.core.config import settings
-from app.schemas.connection import ConnectionConfig
+from app.schemas.connection import ConnectionConfig, require_bound_credentials
 from app.services import state_service
 from app.services.state_service import register_connection as _register
 
@@ -62,9 +64,13 @@ def load_all() -> list[ConnectionConfig]:
     for raw in data:
         try:
             out.append(ConnectionConfig.model_validate(raw))
-        except Exception as exc:
+        except ValidationError as exc:
             entry_id = raw.get("id", "<no-id>") if isinstance(raw, dict) else "<not-a-dict>"
-            logger.warning("Skipping invalid connection %r: %s", entry_id, exc)
+            # Locations and error types only: the input values may be secrets.
+            problems = ", ".join(
+                f"{'.'.join(map(str, e['loc'])) or '<root>'}: {e['type']}" for e in exc.errors()
+            )
+            logger.warning("Skipping invalid connection %r: %s", entry_id, problems)
     return out
 
 
@@ -88,6 +94,7 @@ def get(connection_id: str) -> ConnectionConfig | None:
 
 
 def create(cfg: ConnectionConfig) -> ConnectionConfig:
+    require_bound_credentials(cfg)
     with _connections_lock:
         connections = load_all()
         if any(b.id == cfg.id for b in connections):
@@ -99,6 +106,7 @@ def create(cfg: ConnectionConfig) -> ConnectionConfig:
 
 
 def update(connection_id: str, updates: ConnectionConfig) -> ConnectionConfig | None:
+    require_bound_credentials(updates)
     with _connections_lock:
         connections = load_all()
         for i, b in enumerate(connections):
