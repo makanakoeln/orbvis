@@ -6,19 +6,23 @@ import type {
   TextElement
 } from '@/types/api'
 import { imageAssetUrl } from '@/utils/assetUrl'
+import { isSafeAutoLoadUrl } from '@/utils/autoLoadUrl'
 
 export type InsertKind = 'rect' | 'ellipse' | 'line' | 'arrow' | 'text' | 'image' | 'data'
 
 // An image reference is stored as a bare image-store filename (portable across
-// sites) — anything with a URL scheme or an absolute path is an external URL
-// kept verbatim. Both the element ``src`` and the slide ``background_image``
-// follow this convention and resolve through the helpers below.
+// sites) — anything with a URL scheme or an absolute path is an external URL.
+// Both the element ``src`` and the slide ``background_image`` follow this
+// convention and resolve through the helpers below.
 const IMAGE_URL_RE = /^(https?:|data:|blob:|\/)/
 
 export function resolveImageRef(ref: string | null | undefined): string {
   if (!ref) return ''
-  if (IMAGE_URL_RE.test(ref)) return ref
-  return imageAssetUrl(ref)
+  const name = imageRefName(ref)
+  if (name) return /[/\\:]|\.\./.test(name) ? '' : imageAssetUrl(name)
+  // A local preview: nothing is requested from anywhere.
+  if (/^(data:|blob:)/.test(ref)) return ref
+  return isSafeAutoLoadUrl('image', ref) ? ref : ''
 }
 
 // Given a stored ``src``/``background_image``, return the image-store filename it

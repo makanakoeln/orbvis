@@ -28,6 +28,7 @@ from app.core.middleware import (
     RequestBodyLimitMiddleware,
     SecurityHeadersMiddleware,
 )
+from app.core.request_hosts import RequestHostsMiddleware
 from app.core.version import APP_VERSION
 from app.services.board_limits import BoardLimitError
 
@@ -360,6 +361,7 @@ app.add_middleware(MethodOverrideMiddleware)
 app.add_middleware(CSRFOriginMiddleware, allowed_origins=settings.allowed_origins)
 app.add_middleware(RequestBodyLimitMiddleware, max_body_size=MAX_REQUEST_BODY_BYTES)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RequestHostsMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 

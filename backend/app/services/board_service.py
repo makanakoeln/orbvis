@@ -365,14 +365,17 @@ def _save_board_file(cfg: BoardConfig) -> None:
         raise
 
 
-def _save_board(cfg: BoardConfig, *, size_delta: int | None = None) -> None:
+def _save_board(
+    cfg: BoardConfig, *, size_delta: int | None = None, baseline: BoardConfig | None = None
+) -> None:
     """Check the board limits, update the in-memory cache and schedule a
     debounced disk flush.
 
     ``size_delta`` is the JSON size the change added, for a change of one
     object; without it, or without a size known for the board, the whole board
     is measured. Raises :class:`board_limits.BoardLimitError` before anything
-    is stored.
+    is stored. Limits and auto-loaded URLs are held against the stored board,
+    or against *baseline* for a new board copied from one (a clone).
 
     Caller transfers ownership of ``cfg`` — must not keep mutating it after
     this returns, since the same instance is now stored in the cache. This
@@ -392,8 +395,14 @@ def _save_board(cfg: BoardConfig, *, size_delta: int | None = None) -> None:
     # Measured anew near the limit, where the tracked size might drift past it.
     if size is None or size > board_limits.MAX_BOARD_BYTES * 0.9:
         size = board_limits.json_size(cfg)
-    previous = None if stored is None or known is None else board_limits.measure(stored, known)
+    reference = stored if stored is not None else baseline
+    if stored is None and baseline is not None:
+        known = board_limits.json_size(baseline)
+    previous = (
+        None if reference is None or known is None else board_limits.measure(reference, known)
+    )
     board_limits.check_board(board_limits.measure(cfg, size), previous)
+    board_limits.check_auto_load_urls(cfg, reference)
     with _CACHE_GUARD:
         _CACHE[name] = cfg
         _SIZES[name] = size
@@ -472,7 +481,7 @@ def clone_board(name: str, new_name: str, alias: str | None = None) -> BoardConf
         cfg.readonly = False  # clones are always editable
         if alias is not None:
             cfg.alias = alias
-        _save_board(cfg)
+        _save_board(cfg, baseline=src)
         return cfg
 
 
@@ -502,6 +511,7 @@ def import_board(data: dict[str, object], *, overwrite: bool = False) -> BoardCo
             lowered = cfg.name.lower()
             if any(b.name.lower() == lowered for b in list_boards()):
                 raise ValueError(f"Board '{cfg.name}' already exists")
+        board_limits.drop_refused_auto_load_urls(cfg, existing)
         _save_board(cfg)
         return cfg
 

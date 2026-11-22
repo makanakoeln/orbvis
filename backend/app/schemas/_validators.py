@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import functools
+import posixpath
 import re
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from ipaddress import ip_address
-from typing import Annotated
-from urllib.parse import urlsplit
+from typing import Annotated, Literal
+from urllib.parse import unquote, urlsplit
 
 from pydantic import AfterValidator
+
+from app.core.request_hosts import request_hosts
 
 # Allowlist instead of a scheme blocklist: browsers strip ASCII control
 # characters when parsing URLs, so "java\tscript:alert(1)" bypasses any
@@ -171,3 +174,164 @@ def credentialed_url_allowed(url: str, peer_host: str | None) -> bool:
     if not peer_host:
         return is_own_host(host)
     return host == normalize_host(peer_host)
+
+
+# URLs a board loads by itself, with the viewer's session, as soon as it is
+# shown: map tiles, embedded graphs and slide images. One on another host loads
+# what it likes; one on this site must not name a page that acts on a GET.
+# Keep in sync with frontend/src/utils/autoLoadUrl.ts.
+AutoLoadKind = Literal["tile", "graph", "image"]
+
+_TILE_PLACEHOLDER = re.compile(r"\{(?:s|z|x|y|-y|r)\}")
+_IMAGE_FILE = re.compile(r"[^/]+\.(?:png|gif|jpe?g|svg|webp|bmp|ico)", re.IGNORECASE)
+# A path segment the web server runs as a program, whatever path follows it.
+_PROGRAM_SEGMENT = re.compile(r"[^/]*\.(?:py|php|cgi|pl|fcgi)", re.IGNORECASE)
+# Read-only pages of the site a graph object may embed, as the path segments
+# they end in; the segments before them must not run a program.
+_EMBEDDABLE_SITE_PAGES: tuple[tuple[str, ...], ...] = (
+    ("check_mk", "graph_image.py"),
+    ("check_mk", "view.py"),
+    ("check_mk", "dashboard.py"),
+    ("pnp4nagios", "index.php", "image"),
+    ("pnp4nagios", "index.php", "popup"),
+    ("pnp4nagios", "image"),
+    ("pnp4nagios", "popup"),
+)
+# Grafana renders a panel or dashboard below these, served by Grafana itself.
+_GRAFANA_PAGES = frozenset({"render", "d-solo", "d"})
+
+
+def _whatwg_ipv4(host: str) -> str | None:
+    """*host* as the dotted IPv4 address a browser reads it as, or None.
+
+    A browser takes a host whose last label is a number as an IPv4 address,
+    each part decimal, hex (0x) or octal (leading 0): ``3232235786`` and
+    ``0xc0.0250.1.10`` both are 192.168.1.10.
+    """
+    labels = host.split(".")
+    if labels[-1] == "" and len(labels) > 1:
+        labels.pop()
+    if not re.fullmatch(r"(?:0x[0-9a-f]*|[0-9]+)", labels[-1]):
+        return None
+    parts: list[int] = []
+    for label in labels:
+        if re.fullmatch(r"0x[0-9a-f]*", label):
+            parts.append(int(label[2:] or "0", 16))
+        elif re.fullmatch(r"0[0-7]+", label):
+            parts.append(int(label, 8))
+        elif re.fullmatch(r"[0-9]+", label):
+            parts.append(int(label))
+        else:
+            raise ValueError("The host of a URL the board loads by itself is not a valid address")
+    if len(parts) > 4 or any(p > 255 for p in parts[:-1]) or parts[-1] >= 256 ** (5 - len(parts)):
+        raise ValueError("The host of a URL the board loads by itself is not a valid address")
+    value = sum(p << (8 * (3 - i)) for i, p in enumerate(parts[:-1])) + parts[-1]
+    return str(ip_address(value))
+
+
+def _browser_host(hostname: str) -> str:
+    """*hostname* spelled as the browser will request it."""
+    if "%" in hostname:
+        raise ValueError("The host of a URL the board loads by itself must not be percent-encoded")
+    if ":" in hostname:  # IPv6, unbracketed by urlsplit
+        return normalize_host(hostname)
+    try:
+        ascii_host = hostname.encode("idna").decode("ascii") if hostname else ""
+    except UnicodeError:
+        raise ValueError("The host of a URL the board loads by itself is not valid") from None
+    return _whatwg_ipv4(ascii_host.lower()) or normalize_host(ascii_host)
+
+
+def _site_path(url: str) -> str | None:
+    """The decoded path of *url* if it points at this site, else None.
+
+    An http(s) URL without a host (``http:/x``) is one of this site: the
+    browser resolves it against the page.
+    """
+    parts = urlsplit(url)
+    if parts.netloc and not _is_this_site(_browser_host(parts.hostname or "")):
+        return None
+    return posixpath.normpath(unquote(parts.path) or "/")
+
+
+def _is_this_site(host: str) -> bool:
+    return is_own_host(host) or host in {normalize_host(h) for h in request_hosts.get()}
+
+
+def _tile_requests(url: str) -> Iterator[str]:
+    """Each URL Leaflet may request for the tile URL template *url*."""
+    for sub in "abc":
+        for retina in ("", "@2x"):
+            filled = url.replace("{s}", sub).replace("{r}", retina)
+            yield _TILE_PLACEHOLDER.sub("0", filled)
+
+
+def _runs_no_program(segments: list[str]) -> bool:
+    return not any(_PROGRAM_SEGMENT.fullmatch(s) for s in segments)
+
+
+def _is_embeddable_page(path: str) -> bool:
+    segments = [s for s in path.split("/") if s]
+    for page in _EMBEDDABLE_SITE_PAGES:
+        if tuple(segments[-len(page) :]) == page:
+            return _runs_no_program(segments[: -len(page)])
+    if "grafana" not in segments:
+        return False
+    after = segments[segments.index("grafana") + 1 :]
+    return bool(after) and after[0] in _GRAFANA_PAGES and _runs_no_program(segments)
+
+
+def _is_image_path(path: str) -> bool:
+    *dirs, last = path.split("/")
+    return bool(_IMAGE_FILE.fullmatch(last)) and not any(
+        _PROGRAM_SEGMENT.fullmatch(d) for d in dirs
+    )
+
+
+def validate_auto_load_url(kind: AutoLoadKind, value: str | None) -> str | None:
+    """Refuse an auto-loaded URL that would make every viewer request a page of
+    this site, or the background of a board, which belongs to that board alone."""
+    url = validate_user_url(value)
+    if not url:
+        return url
+    if kind == "image" and not set(url) & {"/", ":", "\\", "?", "#"}:
+        return validate_asset_ref(url)
+    plain = url.replace("\\", "/")
+    scheme = urlsplit(plain).scheme.lower()
+    if scheme and scheme not in ("http", "https"):
+        raise ValueError("A URL the board loads by itself must be an http or https URL")
+    if not scheme and not plain.startswith("/"):
+        # The browser would resolve it against whatever page shows the board.
+        raise ValueError("A URL the board loads by itself must be absolute or start with /")
+    if kind == "tile":
+        if set(_TILE_PLACEHOLDER.sub("", plain)) & {"{", "}"}:
+            raise ValueError(
+                "A tile server URL may only hold the placeholders {s}, {z}, {x}, {y}, {-y} and {r}"
+            )
+        if "{" in urlsplit(plain).netloc.replace("{s}", ""):
+            raise ValueError("The host of a tile server URL may only hold the placeholder {s}")
+    for request in _tile_requests(plain) if kind == "tile" else (plain,):
+        _check_site_target(kind, request)
+    return url
+
+
+def _check_site_target(kind: AutoLoadKind, url: str) -> None:
+    path = _site_path(url)
+    if path is None:
+        return
+    if "/boards/backgrounds/" in f"{path}/":
+        raise ValueError("A URL the board loads by itself must not name the background of a board")
+    if kind == "graph":
+        allowed = _is_embeddable_page(path) or _is_image_path(path)
+    else:
+        # A tile of this site is an image file too: any other path may be a
+        # page or an API route.
+        allowed = _is_image_path(path)
+    if not allowed:
+        raise ValueError(
+            {
+                "tile": "A tile server URL of this site must name image files",
+                "graph": "A graph of this site must be an image or a graph, view or dashboard page",
+                "image": "An image of this site must be an image file",
+            }[kind]
+        )

@@ -31,6 +31,7 @@ import type {
   WorldmapView
 } from '@/types/api'
 import { imageAssetUrl } from '@/utils/assetUrl'
+import { safeTileUrl } from '@/utils/autoLoadUrl'
 import { cssColor } from '@/utils/cssColor'
 import { type GroupMember, applyGroupDelta, collectGroupMembers } from '@/utils/groupDrag'
 import { getBoardObjectName } from '@/utils/naming'
@@ -872,7 +873,8 @@ function applyTileSettings() {
   if (!leafletMap) return
   const wv = props.config.view.type === 'worldmap' ? (props.config.view as WorldmapView) : null
   // External tile_url overrides stay untouched; only the proxy needs auth.
-  const url = wv?.tile_url || `${DEFAULT_TILE_URL}?token=${encodeURIComponent(tileTicket.value)}`
+  const url =
+    safeTileUrl(wv?.tile_url) || `${DEFAULT_TILE_URL}?token=${encodeURIComponent(tileTicket.value)}`
   if (tileLayer) tileLayer.remove()
   tileLayer = L.tileLayer(url, {
     attribution:

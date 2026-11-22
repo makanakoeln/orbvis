@@ -484,6 +484,7 @@ import type { MetricPoint } from '@/stores/states'
 import { useStatesStore } from '@/stores/states'
 import type { BoardObject, ObjectState } from '@/types/api'
 import { imageAssetUrl } from '@/utils/assetUrl'
+import { safeGraphUrl } from '@/utils/autoLoadUrl'
 import { renderMetricValue } from '@/utils/metricFormat'
 import { type BoardLabelOptions, resolveLabelText, resolveLabelVisible } from '@/utils/objectLabel'
 import { utilColor as _utilColor, getMetric, parsePerfData, utilPercent } from '@/utils/perf'
@@ -761,19 +762,7 @@ onUnmounted(() => {
   if (dataTimeoutTimer) clearTimeout(dataTimeoutTimer)
 })
 
-// Render-sink guard: board JSON predating the server-side scheme allowlist
-// may still carry hostile URLs — only ever embed http(s) content (relative
-// URLs resolve to the page origin and pass).
-const embeddableGraphUrl = computed(() => {
-  const url = props.object.graph_url
-  if (!url) return ''
-  try {
-    const protocol = new URL(url, window.location.href).protocol
-    return protocol === 'http:' || protocol === 'https:' ? url : ''
-  } catch {
-    return ''
-  }
-})
+const embeddableGraphUrl = computed(() => safeGraphUrl(props.object.graph_url))
 
 const graphSrc = computed(() => {
   const url = embeddableGraphUrl.value

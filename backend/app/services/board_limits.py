@@ -6,13 +6,15 @@ still loads; a change that would break a limit is refused with 400.
 
 from __future__ import annotations
 
+import logging
 import re
 
 from pydantic import BaseModel
 from pydantic_core import PydanticSerializationError, to_json
 
-from app.schemas.board import BoardConfig, FlowView, RadarView
-from app.schemas.presentation import PresentationView
+from app.schemas._validators import AutoLoadKind, validate_auto_load_url
+from app.schemas.board import BoardConfig, FlowView, RadarView, WorldmapView
+from app.schemas.presentation import DataElement, ImageElement, PresentationView
 
 MAX_BOARD_BYTES = 4 * 1024 * 1024
 MAX_OBJECTS = 5000
@@ -26,6 +28,9 @@ MAX_FILTER_BYTES = 64 * 1024
 # Not the Checkmk host name rule: OrbVis also reads Icinga2, whose names allow
 # more. No control character, so a name can never end a Livestatus header line.
 _HOST_NAME_RE = re.compile(r"[^\x00-\x1f\x7f]{1,255}")
+
+
+logger = logging.getLogger(__name__)
 
 
 class BoardLimitError(Exception):
@@ -99,3 +104,59 @@ def mend_lone_surrogates(text: str) -> str:
     except UnicodeEncodeError:
         return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     return text
+
+
+# Where a field sits on the board: the id of its object or element, or the view.
+_Field = tuple[AutoLoadKind, str, BaseModel, str]
+
+
+def _auto_load_fields(cfg: BoardConfig) -> list[_Field]:
+    """Each field of *cfg* holding a URL the board loads by itself."""
+    view = cfg.view
+    fields: list[_Field] = [
+        ("graph", obj.id, obj, "graph_url") for obj in cfg.objects if obj.graph_url
+    ]
+    if isinstance(view, WorldmapView) and view.tile_url:
+        fields.append(("tile", "", view, "tile_url"))
+    if isinstance(view, PresentationView):
+        if view.background_image:
+            fields.append(("image", "", view, "background_image"))
+        for el in view.elements:
+            if isinstance(el, ImageElement) and el.src:
+                fields.append(("image", el.id, el, "src"))
+            if isinstance(el, DataElement) and el.display.image:
+                fields.append(("image", el.id, el.display, "image"))
+    return fields
+
+
+def _new_auto_load_urls(cfg: BoardConfig, stored: BoardConfig | None) -> list[_Field]:
+    # A URL the stored board already loads stays where it is: a board saved
+    # before the rule keeps working, and only what a change brings in is checked.
+    known = (
+        {(k, o, f, getattr(m, f)) for k, o, m, f in _auto_load_fields(stored)} if stored else set()
+    )
+    return [
+        (kind, owner, model, field)
+        for kind, owner, model, field in _auto_load_fields(cfg)
+        if (kind, owner, field, getattr(model, field)) not in known
+    ]
+
+
+def check_auto_load_urls(cfg: BoardConfig, stored: BoardConfig | None) -> None:
+    for kind, _, model, field in _new_auto_load_urls(cfg, stored):
+        url = getattr(model, field)
+        try:
+            validate_auto_load_url(kind, url)
+        except ValueError as exc:
+            raise BoardLimitError(str(exc)) from None
+
+
+def drop_refused_auto_load_urls(cfg: BoardConfig, stored: BoardConfig | None) -> None:
+    """Drop the URLs an import brings in that a save would refuse, and log them."""
+    for kind, _, model, field in _new_auto_load_urls(cfg, stored):
+        url = getattr(model, field)
+        try:
+            validate_auto_load_url(kind, url)
+        except ValueError as exc:
+            logger.warning("Board %r: dropped %s %r on import: %s", cfg.name, field, url, exc)
+            setattr(model, field, None)
