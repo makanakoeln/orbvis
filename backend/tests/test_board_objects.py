@@ -10,7 +10,6 @@ from app.core.image_security import is_valid_image as _is_valid_image
 def _patch(monkeypatch, tmp_path):
     monkeypatch.setattr("app.core.config.settings.boards_dir", str(tmp_path))
     monkeypatch.setattr("app.services.board_service.settings.boards_dir", str(tmp_path))
-    monkeypatch.setattr("app.api.v1.boards.settings.boards_dir", str(tmp_path))
 
 
 async def _create_board(client, token, name="testboard"):

@@ -24,7 +24,6 @@ def _patch_dirs(monkeypatch, tmp_path: Path) -> Path:
     boards.mkdir()
     monkeypatch.setattr("app.core.config.settings.boards_dir", str(boards))
     monkeypatch.setattr("app.services.board_service.settings.boards_dir", str(boards))
-    monkeypatch.setattr("app.api.v1.boards.settings.boards_dir", str(boards))
     monkeypatch.setattr("app.api.v1.images.settings.boards_dir", str(boards))
     images = tmp_path / "images"
     images.mkdir()

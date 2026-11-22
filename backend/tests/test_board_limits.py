@@ -23,7 +23,7 @@ from app.services.board_limits import BoardLimitError
 @pytest.fixture
 def boards_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.board_service.settings.boards_dir", str(tmp_path))
-    monkeypatch.setattr("app.api.v1.boards.settings.boards_dir", str(tmp_path))
+    monkeypatch.setattr("app.core.config.settings.boards_dir", str(tmp_path))
     return tmp_path
 
 

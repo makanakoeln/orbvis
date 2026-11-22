@@ -27,7 +27,6 @@ from app.models.user import User
 def _patch_boards_dir(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr("app.core.config.settings.boards_dir", str(tmp_path))
     monkeypatch.setattr("app.services.board_service.settings.boards_dir", str(tmp_path))
-    monkeypatch.setattr("app.api.v1.boards.settings.boards_dir", str(tmp_path))
 
 
 def _auth(token: str) -> dict[str, str]:

@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
+
+from app.schemas.board import BoardUpdate
+from app.services import board_service
 
 
 @pytest.mark.asyncio
@@ -92,9 +97,8 @@ async def test_board_name_path_validation_rejects_unsafe(client, admin_token, ba
 
 
 def _patch(monkeypatch, tmp_path):
-    monkeypatch.setattr("app.core.config.settings.boards_dir", str(tmp_path))
     monkeypatch.setattr("app.services.board_service.settings.boards_dir", str(tmp_path))
-    monkeypatch.setattr("app.api.v1.boards.settings.boards_dir", str(tmp_path))
+    monkeypatch.setattr("app.core.config.settings.boards_dir", str(tmp_path))
 
 
 async def _create(client, token, tmp_path, monkeypatch, name="src-board"):
@@ -262,8 +266,6 @@ _TINY_GIF = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00,\x00\x0
 async def test_upload_background_creates_file_and_sets_field(
     client, admin_token, tmp_path, monkeypatch
 ):
-    from pathlib import Path
-
     await _create(client, admin_token, tmp_path, monkeypatch)
     resp = await client.post(
         "/api/v1/boards/src-board/background",
@@ -272,53 +274,46 @@ async def test_upload_background_creates_file_and_sets_field(
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["filename"] == "src-board.png"
+    # The name is the capability: random, never just the board name.
+    assert re.fullmatch(r"src-board\.[A-Za-z0-9_-]{22}\.png", body["filename"])
     assert isinstance(body["version"], int)
 
-    bg_path = Path(tmp_path) / "backgrounds" / "src-board.png"
-    assert bg_path.exists()
+    bg_path = Path(tmp_path) / "backgrounds" / body["filename"]
     assert bg_path.read_bytes() == _TINY_PNG
 
     get_resp = await client.get(
         "/api/v1/boards/src-board",
         headers={"Authorization": f"Bearer {admin_token}"},
     )
-    assert get_resp.json()["background_image"] == "src-board.png"
+    assert get_resp.json()["background_image"] == body["filename"]
 
 
 @pytest.mark.asyncio
 async def test_upload_background_replaces_existing_with_different_format(
     client, admin_token, tmp_path, monkeypatch
 ):
-    from pathlib import Path
-
     await _create(client, admin_token, tmp_path, monkeypatch)
+    auth = {"Authorization": f"Bearer {admin_token}"}
     first = await client.post(
         "/api/v1/boards/src-board/background",
         files={"file": ("a.png", _TINY_PNG, "image/png")},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers=auth,
     )
     assert first.status_code == 200
-    png_path = Path(tmp_path) / "backgrounds" / "src-board.png"
-    assert png_path.exists()
-
     second = await client.post(
         "/api/v1/boards/src-board/background",
         files={"file": ("b.gif", _TINY_GIF, "image/gif")},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers=auth,
     )
     assert second.status_code == 200, second.text
-    assert second.json()["filename"] == "src-board.gif"
+    name = second.json()["filename"]
+    assert name.endswith(".gif") and name != first.json()["filename"]
 
-    gif_path = Path(tmp_path) / "backgrounds" / "src-board.gif"
-    assert gif_path.exists()
-    assert gif_path.read_bytes() == _TINY_GIF
-    get_resp = await client.get(
-        "/api/v1/boards/src-board",
-        headers={"Authorization": f"Bearer {admin_token}"},
-    )
-    assert get_resp.json()["background_image"] == "src-board.gif"
-    assert not png_path.exists()
+    bg_dir = Path(tmp_path) / "backgrounds"
+    assert [p.name for p in bg_dir.glob("src-board.*")] == [name]
+    assert (bg_dir / name).read_bytes() == _TINY_GIF
+    get_resp = await client.get("/api/v1/boards/src-board", headers=auth)
+    assert get_resp.json()["background_image"] == name
 
 
 @pytest.mark.asyncio
@@ -368,14 +363,9 @@ async def test_delete_background(client, admin_token, tmp_path, monkeypatch):
     # Write a fake background file
     bg_dir = tmp_path / "backgrounds"
     bg_dir.mkdir(parents=True, exist_ok=True)
-    bg_file = bg_dir / "src-board.png"
+    bg_file = bg_dir / "src-board.0123456789abcdefghijkl.png"
     bg_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)  # fake PNG magic
-
-    # Manually set background_image in the board
-    from app.schemas.board import BoardUpdate
-    from app.services import board_service
-
-    board_service.update_board("src-board", BoardUpdate(background_image="src-board.png"))
+    board_service.update_board("src-board", BoardUpdate(background_image=bg_file.name))
 
     resp = await client.delete(
         "/api/v1/boards/src-board/background",

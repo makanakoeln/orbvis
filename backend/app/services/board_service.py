@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import logging
 import os
 import re
 import threading
+from collections.abc import Collection
 from pathlib import Path
 
 from app.core.config import settings
@@ -22,7 +24,7 @@ from app.schemas.board import (
     _coerce_color,
     view_element_count,
 )
-from app.services import board_limits
+from app.services import board_backgrounds, board_limits
 
 logger = logging.getLogger(__name__)
 
@@ -214,12 +216,17 @@ def update_board(
             return cfg
         merged = cfg.model_dump() | update_data
         merged["version"] = cfg.version + 1
+        old_background = cfg.background_image
         cfg = BoardConfig.model_validate(merged)
         _save_board(cfg)
+        if cfg.background_image != old_background:
+            board_backgrounds.remove_unused(name, cfg.background_image, backgrounds_in_use)
         return cfg
 
 
-def delete_board(name: str) -> bool:
+def delete_board(name: str, *, cleanup: bool = True) -> bool:
+    """Delete board *name* and, unless *cleanup* is False, the uploads only it
+    showed: a bulk delete removes them once for all its boards."""
     try:
         path = _board_path(name)
     except ValueError:
@@ -231,6 +238,8 @@ def delete_board(name: str) -> bool:
         _invalidate_cache(name)
         if path.exists():
             path.unlink()
+        if existed and cleanup:
+            board_backgrounds.remove_unused(name, None, backgrounds_in_use)
         return existed
 
 
@@ -365,6 +374,72 @@ def _save_board_file(cfg: BoardConfig) -> None:
         raise
 
 
+def _board_exists(name: str) -> bool:
+    with _CACHE_GUARD:
+        if name in _CACHE:
+            return True
+    try:
+        return _board_path(name).exists()
+    except ValueError:
+        return False
+
+
+def set_background(name: str, contents: bytes | None, suffix: str = "") -> BoardConfig | None:
+    """Show *contents* as the background of board *name*, or none for None.
+
+    Under the board lock from writing the file to removing the old one, so a
+    second upload cannot clean up a file this one is about to show.
+    """
+    with _board_lock(name):
+        cfg = get_board(name)
+        if cfg is None:
+            return None
+        filename = None if contents is None else board_backgrounds.write_new(name, contents, suffix)
+        cfg.background_image = filename
+        cfg.version += 1
+        try:
+            _save_board(cfg)
+        except BaseException:
+            if filename:
+                (board_backgrounds.backgrounds_dir() / filename).unlink(missing_ok=True)
+            raise
+        board_backgrounds.remove_unused(name, filename, backgrounds_in_use)
+        return cfg
+
+
+def remove_unused_backgrounds(deleted: Collection[str]) -> None:
+    """Remove the uploads the *deleted* boards left that no board shows."""
+    in_use = functools.cache(backgrounds_in_use)
+    for name in deleted:
+        board_backgrounds.remove_unused(name, None, in_use)
+
+
+def backgrounds_in_use(skip: Collection[str] = ()) -> set[str | None] | None:
+    """The background each board but those in *skip* shows, or None when a
+    board file cannot be read: then no file may count as unused."""
+    with _CACHE_GUARD:
+        shown = {n: c.background_image for n, c in _CACHE.items()}
+    for path in _boards_dir().glob("*.json"):
+        if path.stem in shown:
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        bg = data.get("background_image") if isinstance(data, dict) else None
+        shown[path.stem] = bg if isinstance(bg, str) else None
+    return {bg for n, bg in shown.items() if n not in skip}
+
+
+def _is_foreign_background(cfg: BoardConfig, reference: BoardConfig | None) -> bool:
+    """Whether *cfg* newly shows a background uploaded for another board."""
+    bg = cfg.background_image
+    if not bg or (reference is not None and bg == reference.background_image):
+        return False
+    owner = board_backgrounds.upload_owner(bg)
+    return owner is not None and owner != cfg.name and _board_exists(owner)
+
+
 def _save_board(
     cfg: BoardConfig, *, size_delta: int | None = None, baseline: BoardConfig | None = None
 ) -> None:
@@ -403,6 +478,8 @@ def _save_board(
     )
     board_limits.check_board(board_limits.measure(cfg, size), previous)
     board_limits.check_auto_load_urls(cfg, reference)
+    if _is_foreign_background(cfg, reference):
+        raise board_limits.BoardLimitError("A board may only show its own background image")
     with _CACHE_GUARD:
         _CACHE[name] = cfg
         _SIZES[name] = size
@@ -481,7 +558,23 @@ def clone_board(name: str, new_name: str, alias: str | None = None) -> BoardConf
         cfg.readonly = False  # clones are always editable
         if alias is not None:
             cfg.alias = alias
-        _save_board(cfg, baseline=src)
+        bg = src.background_image
+        if bg and board_backgrounds.is_own(name, bg):
+            # A copy of its own: a new upload on either board deletes the old file.
+            copied = board_backgrounds.copy_for(new_name, bg)
+            if copied is None:
+                # An upload on the source replaced the file meanwhile.
+                latest = get_board(name)
+                if latest is not None and latest.background_image:
+                    bg = latest.background_image
+                    copied = board_backgrounds.copy_for(new_name, bg)
+            cfg.background_image = copied
+        try:
+            _save_board(cfg, baseline=src)
+        except Exception:
+            if cfg.background_image and cfg.background_image != bg:
+                (board_backgrounds.backgrounds_dir() / cfg.background_image).unlink(missing_ok=True)
+            raise
         return cfg
 
 
@@ -512,7 +605,25 @@ def import_board(data: dict[str, object], *, overwrite: bool = False) -> BoardCo
             if any(b.name.lower() == lowered for b in list_boards()):
                 raise ValueError(f"Board '{cfg.name}' already exists")
         board_limits.drop_refused_auto_load_urls(cfg, existing)
+        if _is_foreign_background(cfg, existing):
+            logger.warning(
+                "Board %r: dropped background %r of another board on import",
+                cfg.name,
+                cfg.background_image,
+            )
+            cfg.background_image = None
+        bg_dir = board_backgrounds.backgrounds_dir()
+        if (
+            existing is not None
+            and cfg.background_image
+            and not (bg_dir / cfg.background_image).is_file()
+            and board_backgrounds.upload_owner(existing.background_image or "") == cfg.name
+        ):
+            # Imported again from a NagVis map whose image got a random name.
+            cfg.background_image = existing.background_image
         _save_board(cfg)
+        if existing is not None and cfg.background_image != existing.background_image:
+            board_backgrounds.remove_unused(cfg.name, cfg.background_image, backgrounds_in_use)
         return cfg
 
 

@@ -69,7 +69,12 @@ if FORM_SPECS_AVAILABLE:
 from app.schemas.connection import ConnectionConfig
 from app.seed_boards import seed_demo_boards
 from app.seed_images import seed_builtin_images
-from app.services import board_service, connection_service, settings_service
+from app.services import (
+    board_backgrounds,
+    board_service,
+    connection_service,
+    settings_service,
+)
 from app.services.state_service import register_connection
 
 _log_level = settings.log_level or ("DEBUG" if settings.debug else "INFO")
@@ -265,6 +270,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         asyncio.to_thread(seed_demo_boards, Path(settings.boards_dir)),
         asyncio.to_thread(seed_builtin_images, Path(settings.boards_dir).parent / "images"),
     )
+    await asyncio.to_thread(board_backgrounds.rename_guessable, Path(settings.boards_dir))
+    await asyncio.to_thread(board_backgrounds.sweep_temp_files)
 
     warmup_task = asyncio.create_task(connection_service.warmup_loop())
     _end_streams_on_exit()
@@ -432,9 +439,22 @@ class UploadStaticFiles(StaticFiles):
         return response
 
 
+class BackgroundStaticFiles(UploadStaticFiles):
+    # A background is reachable by its name alone; a shared cache must not keep
+    # it for viewers who lost the board. An upload name is never reused, so the
+    # browser may keep it; any other name is replaced in place and revalidated.
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        fresh = board_backgrounds.upload_owner(path) is not None
+        response.headers["Cache-Control"] = (
+            "private, max-age=86400" if fresh else "private, no-cache"
+        )
+        return response
+
+
 _bg_dir = Path(settings.boards_dir) / "backgrounds"
 _bg_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/boards/backgrounds", UploadStaticFiles(directory=str(_bg_dir)), name="backgrounds")
+app.mount("/boards/backgrounds", BackgroundStaticFiles(directory=str(_bg_dir)), name="backgrounds")
 
 _images_dir = Path(settings.boards_dir).parent / "images"
 _images_dir.mkdir(parents=True, exist_ok=True)

@@ -189,7 +189,6 @@ import { computed, onBeforeUnmount, onMounted, provide, reactive, ref, watch } f
 
 import { useMarquee } from '@/composables/useMarquee'
 import { useObjectHoverMenu } from '@/composables/useObjectHoverMenu'
-import { useBoardsStore } from '@/stores/boards'
 import { useSettingsStore } from '@/stores/settings'
 import type { BoardConfig, BoardObject as BoardObjectType, ObjectState } from '@/types/api'
 import { backgroundAssetUrl } from '@/utils/assetUrl'
@@ -329,9 +328,6 @@ function _snap(v: number): number {
   return Math.round(v / props.snapGrid) * props.snapGrid
 }
 
-const boardsStore = useBoardsStore()
-const bgImageCacheKey = ref(Date.now())
-
 const bgImageUrl = computed(() => {
   const bg = props.config.background_image
   if (!bg) return null
@@ -339,22 +335,9 @@ const bgImageUrl = computed(() => {
   // that hasn't been uploaded yet — use it verbatim instead of resolving it
   // as a server-side filename.
   if (/^(blob:|data:)/.test(bg)) return bg
-  return `${backgroundAssetUrl(bg)}?v=${bgImageCacheKey.value}`
+  // Every upload gets a new name, so the browser may keep each one.
+  return backgroundAssetUrl(bg)
 })
-
-watch(
-  () => props.config.background_image,
-  () => {
-    bgImageCacheKey.value = Date.now()
-  }
-)
-
-watch(
-  () => boardsStore.bgRefreshTicks[props.config.name],
-  (tick) => {
-    if (tick) bgImageCacheKey.value = tick
-  }
-)
 
 // Canvas extents are sticky: a live `computed` would re-resize on every drag
 // and re-anchor all other objects under the percent-based positioning below.

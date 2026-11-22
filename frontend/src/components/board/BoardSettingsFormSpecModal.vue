@@ -1067,9 +1067,6 @@ async function save() {
       formSpec: formSpecData.value,
       flowView: flowViewFormSpecData.value
     })
-    if (pendingBgFile.value || pendingBgRemove.value) {
-      boardsStore.bumpBgRefreshTick(props.board.name)
-    }
     pendingBgFile.value = null
     pendingBgRemove.value = false
     saveAttempted.value = false

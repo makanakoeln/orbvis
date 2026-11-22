@@ -5,10 +5,8 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import os
 import re
 import sqlite3
-import tempfile
 import zipfile
 from pathlib import Path
 
@@ -23,7 +21,6 @@ from app.api.v1.deps import (
     require_create_board,
 )
 from app.api.v1.types import BoardName
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.image_security import (
     BACKGROUND_MIME_TYPES,
@@ -345,7 +342,7 @@ async def delete_board(name: BoardName, current_user: User = Depends(require_cre
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Board '{name}' not found"
         )
     _require_board_edit(name, current_user)
-    if not board_service.delete_board(name):
+    if not await asyncio.to_thread(board_service.delete_board, name):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Board '{name}' not found"
         )
@@ -366,12 +363,13 @@ async def bulk_delete_boards(
             failed.append(BoardBulkDeleteFailure(name=name, reason="no edit permission"))
             continue
         try:
-            if board_service.delete_board(name):
+            if await asyncio.to_thread(board_service.delete_board, name, cleanup=False):
                 deleted.append(name)
             else:
                 failed.append(BoardBulkDeleteFailure(name=name, reason="not found"))
         except Exception as exc:
             failed.append(BoardBulkDeleteFailure(name=name, reason=str(exc)))
+    await asyncio.to_thread(board_service.remove_unused_backgrounds, deleted)
     return BoardBulkDeleteResult(deleted=deleted, failed=failed)
 
 
@@ -407,7 +405,7 @@ async def clone_board(
 ) -> BoardConfig:
     _require_board_view(name, current_user)
     try:
-        return board_service.clone_board(name, data.new_name, data.alias)
+        return await asyncio.to_thread(board_service.clone_board, name, data.new_name, data.alias)
     except ValueError as exc:
         code = status.HTTP_404_NOT_FOUND if "not found" in str(exc) else status.HTTP_409_CONFLICT
         raise HTTPException(status_code=code, detail=str(exc)) from None
@@ -421,7 +419,7 @@ async def import_board(
 ) -> BoardConfig:
     _require_overwrite_edit(data, overwrite, current_user)
     try:
-        return board_service.import_board(data, overwrite=overwrite)
+        return await asyncio.to_thread(board_service.import_board, data, overwrite=overwrite)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
 
@@ -459,7 +457,7 @@ async def import_cfg(
             data["connection_id"] = available[0]
     _require_overwrite_edit(data, overwrite, current_user)
     try:
-        return board_service.import_board(data, overwrite=overwrite)
+        return await asyncio.to_thread(board_service.import_board, data, overwrite=overwrite)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
 
@@ -531,31 +529,12 @@ async def upload_background(
     raw_suffix = Path(file.filename or "").suffix.lower()
     suffix = raw_suffix if raw_suffix in BACKGROUND_SUFFIXES else ".png"
 
-    bg_dir = Path(settings.boards_dir) / "backgrounds"
-    bg_dir.mkdir(parents=True, exist_ok=True)
-
-    filename = f"{name}{suffix}"
-    dest = bg_dir / filename
-
-    fd, tmp_path = tempfile.mkstemp(dir=bg_dir, prefix=f"{name}.", suffix=suffix)
-    try:
-        try:
-            os.write(fd, contents)
-        finally:
-            os.close(fd)
-        Path(tmp_path).replace(dest)
-    except Exception:
-        Path(tmp_path).unlink(missing_ok=True)
-        raise
-
-    # Drop siblings with other formats — board config holds only one filename.
-    for stale in bg_dir.glob(f"{name}.*"):
-        if stale.resolve() == dest.resolve():
-            continue
-        stale.unlink(missing_ok=True)
-
-    updated = board_service.update_board(name, BoardUpdate(background_image=filename))
-    return JSONResponse({"filename": filename, "version": updated.version if updated else None})
+    updated = await asyncio.to_thread(board_service.set_background, name, contents, suffix)
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Board '{name}' not found"
+        )
+    return JSONResponse({"filename": updated.background_image, "version": updated.version})
 
 
 @router.delete("/{name}/background")
@@ -568,10 +547,7 @@ async def delete_background(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Board '{name}' not found"
         )
-    bg_dir = Path(settings.boards_dir) / "backgrounds"
-    for f in bg_dir.glob(f"{name}.*"):
-        f.unlink(missing_ok=True)
-    updated = board_service.update_board(name, BoardUpdate(background_image=None))
+    updated = await asyncio.to_thread(board_service.set_background, name, None)
     return JSONResponse({"version": updated.version if updated else None})
 
 
