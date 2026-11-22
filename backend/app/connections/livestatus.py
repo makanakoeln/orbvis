@@ -193,6 +193,11 @@ def _resolve_host_coords(
     return _to_coords(cv.get("LAT"), cv.get("LONG"))
 
 
+# How long the rows of a site that died are shown, greyed out, instead of none:
+# twice the longest state refresh interval the settings allow.
+_FOLDER_TREE_REPLAY_FOR = 2 * 300
+
+
 def _auth_user_header(auth_user: str | None) -> str:
     """``AuthUser:`` header for a contact-scoped query; a name that would end
     the header line early is refused, as the GUI's Livestatus client does."""
@@ -945,11 +950,13 @@ class LivestatusConnection(ConnectionBase):
         # Per-site trust: last successful foldertree host rows per
         # (auth-scope, site-filter) -> site_id, replayed when a site dies.
         self._ft_rows_cache: dict[
-            tuple[str | None, tuple[str, ...] | None], dict[str, list[FolderTreeHostRow]]
+            tuple[str | None, bool, tuple[str, ...] | None],
+            dict[str, tuple[float, list[FolderTreeHostRow]]],
         ] = {}
-        # Per-host-set cache for get_services_summary (TTL=_SERVICES_SUMMARY_CACHE_TTL)
+        # Per (auth-scope, host-set) cache for get_services_summary
+        # (TTL=_SERVICES_SUMMARY_CACHE_TTL).
         self._services_summary_cache: dict[
-            frozenset[str], tuple[float, dict[str, ServicesSummary]]
+            tuple[str | None, frozenset[str]], tuple[float, dict[str, ServicesSummary]]
         ] = {}
 
         # Auto-federate when this connection points at the central site's local
@@ -2214,10 +2221,12 @@ class LivestatusConnection(ConnectionBase):
         # silently drops out of MultiSiteConnection results — its hosts would
         # vanish from the tree and the board would read "all green". Replay the
         # last successful fetch for dead sites instead, marked ``stale`` so the
-        # UI greys them out. The cache is keyed by the auth scope (a contact-
-        # scoped user must never see another user's host rows) + site filter.
+        # UI greys them out. The cache is keyed by all a request's rows depend
+        # on: a contact-scoped user must never see another user's host rows, nor
+        # current states for hard ones; the site filter narrows the rows.
         dead_sites = sorted(self._mc_dead) if self._sites else []
-        cache_key = (_auth_user_ctx.get(), tuple(sorted(sites)) if sites else None)
+        cache_key = (_auth_user_ctx.get(), only_hard, tuple(sorted(sites)) if sites else None)
+        now = time.monotonic()
         # Bound the per-scope cache: SSE groups are few, but REST calls from
         # rotating contact-scoped users would otherwise accumulate forever.
         # FIFO eviction via dict insertion order is plenty here.
@@ -2225,13 +2234,17 @@ class LivestatusConnection(ConnectionBase):
             self._ft_rows_cache.pop(next(iter(self._ft_rows_cache)))
         site_cache = self._ft_rows_cache.setdefault(cache_key, {})
         for site, site_rows in rows_by_site.items():
-            site_cache[site] = site_rows
+            site_cache[site] = (now, site_rows)
         replayed_dead: list[str] = []
         for site in dead_sites:
             if site_filter is not None and site not in site_filter:
                 continue
             replayed_dead.append(site)
-            for cached_row in site_cache.get(site, []):
+            cached = site_cache.get(site)
+            # Rows older than any refresh interval would show a long gone state.
+            if cached is None or now - cached[0] > _FOLDER_TREE_REPLAY_FOR:
+                continue
+            for cached_row in cached[1]:
                 hosts.append(cast("FolderTreeHostRow", {**cached_row, "stale": True}))
         # Scope the (otherwise unscoped) folder skeleton to what the requesting
         # user may *read* in SETUP, mirroring Checkmk folder permissions
@@ -2310,7 +2323,7 @@ class LivestatusConnection(ConnectionBase):
         if not hostnames:
             return {}
 
-        cache_key = frozenset(hostnames)
+        cache_key = (_auth_user_ctx.get(), frozenset(hostnames))
         cached = self._services_summary_cache.get(cache_key)
         now = time.monotonic()
         if cached is not None and now - cached[0] < self._SERVICES_SUMMARY_CACHE_TTL:

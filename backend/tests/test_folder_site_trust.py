@@ -108,3 +108,65 @@ async def test_replay_cache_is_auth_scoped(monkeypatch):
     assert data.dead_sites == ["remote"]
     assert {h["host_name"] for h in data.hosts} == {"c1"}
     assert not any(h.get("stale") for h in data.hosts)
+
+
+async def _two_ticks(
+    conn: LivestatusConnection, monkeypatch, *, second_only_hard: bool, age: float = 0.0
+):
+    async def _no_folders():
+        return []
+
+    monkeypatch.setattr(ls_mod, "_load_wato_folders", _no_folders)
+    ticks = [
+        [("central", _row("c1")), ("remote", _row("r1"))],
+        [("central", _row("c1"))],
+    ]
+
+    async def _fake_query(_lql: str):
+        return ticks.pop(0)
+
+    monkeypatch.setattr(conn, "_query_with_site", _fake_query)
+    await conn.get_folder_tree()
+    for site_cache in conn._ft_rows_cache.values():
+        for site, (ts, rows) in list(site_cache.items()):
+            site_cache[site] = (ts - age, rows)
+    conn._mc_dead = {"remote"}
+    return await conn.get_folder_tree(only_hard=second_only_hard)
+
+
+@pytest.mark.asyncio
+async def test_replay_cache_keeps_hard_and_current_states_apart(monkeypatch):
+    conn = LivestatusConnection(socket_path="/dev/null")
+    conn._sites = {"central": {}, "remote": {}}
+    data = await _two_ticks(conn, monkeypatch, second_only_hard=True)
+    assert {h["host_name"] for h in data.hosts} == {"c1"}
+
+
+@pytest.mark.asyncio
+async def test_replay_cache_drops_rows_older_than_any_refresh(monkeypatch):
+    conn = LivestatusConnection(socket_path="/dev/null")
+    conn._sites = {"central": {}, "remote": {}}
+    data = await _two_ticks(
+        conn, monkeypatch, second_only_hard=False, age=ls_mod._FOLDER_TREE_REPLAY_FOR + 1
+    )
+    assert data.dead_sites == ["remote"]
+    assert {h["host_name"] for h in data.hosts} == {"c1"}
+
+
+@pytest.mark.asyncio
+async def test_services_summary_cache_is_auth_scoped(monkeypatch):
+    conn = LivestatusConnection(socket_path="/dev/null")
+    calls: list[str] = []
+
+    async def _fake_query(lql: str):
+        calls.append(lql)
+        return [["h1", 1, 0, 0, 0, 0]]
+
+    monkeypatch.setattr(conn, "_query", _fake_query)
+    await conn.get_services_summary(["h1"])
+    token = ls_mod._auth_user_ctx.set("scoped_user")
+    try:
+        await conn.get_services_summary(["h1"])
+    finally:
+        ls_mod._auth_user_ctx.reset(token)
+    assert len(calls) == 2

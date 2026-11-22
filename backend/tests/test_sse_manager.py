@@ -15,7 +15,9 @@ from types import FrameType
 import pytest
 
 from app import main
+from app.api.v1.states import _folder_tree_group_key
 from app.core.sse import Subscriber, SubscriptionManager
+from app.integrations.checkmk import FolderScope
 
 
 class TestSubscribeUnsubscribe:
@@ -135,3 +137,8 @@ class TestEndStreamsOnExit:
 
         main._end_streams_on_exit()
         assert installed == []
+
+
+def test_a_see_all_user_shares_no_folder_tree_with_a_user_named_none() -> None:
+    scope = FolderScope(see_all=False, groups=frozenset({"ops"}))
+    assert _folder_tree_group_key(None, scope) != _folder_tree_group_key("None", scope)

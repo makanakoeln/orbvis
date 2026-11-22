@@ -25,7 +25,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.ratelimit import sse_stream_limiter, ws_connect_limiter
 from app.core.sse import Subscriber, manager
-from app.integrations.checkmk import resolve_folder_scope
+from app.integrations.checkmk import FolderScope, resolve_folder_scope
 from app.models.user import User
 from app.schemas.board import BoardConfig, FlowView, FolderTreeView, RadarView
 from app.schemas.state import (
@@ -541,6 +541,12 @@ class _SubscriptionResponse(StreamingResponse):
             self._on_close()
 
 
+def _folder_tree_group_key(auth_user: str | None, folder_scope: FolderScope) -> str:
+    # NUL for a see-all user, as no user name holds it, while "None" is one.
+    user_part = "\x00" if auth_user is None else auth_user
+    return f"{user_part}\x00{folder_scope.key}"
+
+
 @router.get("/sse/boards/{name}")
 async def sse_board_states(
     name: BoardName,
@@ -584,7 +590,7 @@ async def sse_board_states(
     group_key: str | None = auth_user
     if cfg.view.type == "foldertree":
         folder_scope = resolve_folder_scope(user.name, user.is_admin)
-        group_key = f"{auth_user}#{folder_scope.key}"
+        group_key = _folder_tree_group_key(auth_user, folder_scope)
     if not sse_stream_limiter.try_acquire(user.name):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many concurrent streams"
