@@ -695,6 +695,12 @@ a.orb-hover__pill:hover {
 }
 
 .orb-hover__template {
+  /* A template is operator HTML: paint containment keeps its descendants inside
+     the card, and the height cap keeps a tall one from growing the card into a
+     full-viewport overlay that eats clicks on the board. */
+  contain: paint;
+  max-height: 40vh;
+  overflow: auto;
   font-size: var(--font-size-large);
   line-height: 20px;
   color: var(--text);

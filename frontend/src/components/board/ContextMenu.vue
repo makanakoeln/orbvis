@@ -409,6 +409,10 @@ const hostServicesUrl = computed(() => {
 }
 
 .orb-ctx__template {
+  /* See HoverMenu. */
+  contain: paint;
+  max-height: 40vh;
+  overflow: auto;
   margin-bottom: var(--dimension-3);
   padding: var(--dimension-4) 14px;
   font-size: var(--font-size-normal);
