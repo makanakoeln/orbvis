@@ -212,3 +212,92 @@ def test_both_upload_mounts_use_the_csp_static_files() -> None:
     mounts = {r.path: r.app for r in app.routes if isinstance(r, Mount)}
     assert isinstance(mounts["/images"], UploadStaticFiles)
     assert isinstance(mounts["/boards/backgrounds"], UploadStaticFiles)
+
+
+# ---------------------------------------------------------------------------
+# Library visibility, usage scoping and upload integrity
+# ---------------------------------------------------------------------------
+
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.asyncio
+async def test_upload_never_replaces_an_existing_image(client, admin_token, tmp_path, monkeypatch):
+    images_dir = _patch_dirs(monkeypatch, tmp_path)
+    _patch_builtin_dir(monkeypatch, tmp_path / "no-builtins")
+    (images_dir / "logo.png").write_bytes(b"in use")
+    resp = await client.post(
+        "/api/v1/images",
+        files={"file": ("logo.png", _PNG_BYTES, "image/png")},
+        headers=_auth(admin_token),
+    )
+    assert resp.status_code == 201
+    assert resp.json()["name"] == "logo_2.png"
+    assert (images_dir / "logo.png").read_bytes() == b"in use"
+    assert (images_dir / "logo_2.png").read_bytes() == _PNG_BYTES
+    assert not [p for p in images_dir.iterdir() if p.name.startswith("upload_")]
+
+
+@pytest.mark.asyncio
+async def test_image_names_with_control_characters_are_refused(
+    client, admin_token, tmp_path, monkeypatch
+):
+    _patch_dirs(monkeypatch, tmp_path)
+    resp = await client.get("/api/v1/images/a%0Ab.png/usage", headers=_auth(admin_token))
+    assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_image_list_is_for_board_editors_only(client, regular_token, tmp_path, monkeypatch):
+    _patch_dirs(monkeypatch, tmp_path)
+    monkeypatch.setattr("app.api.v1.images.can_edit_board", lambda _u, _n: False)
+    resp = await client.get("/api/v1/images", headers=_auth(regular_token))
+    assert resp.status_code == 403
+
+
+async def _presentation_using(client, admin_token, name: str) -> None:
+    resp = await client.post(
+        "/api/v1/boards",
+        json={"name": "deck", "view": {"type": "presentation", "background_image": "bg.png"}},
+        headers=_auth(admin_token),
+    )
+    assert resp.status_code == 201, resp.text
+    cfg = (await client.get("/api/v1/boards/deck", headers=_auth(admin_token))).json()
+    cfg["view"]["elements"] = [
+        {"id": "e1", "kind": "image", "x": 0, "y": 0, "w": 10, "h": 10, "src": name}
+    ]
+    resp = await client.put(
+        "/api/v1/boards/deck",
+        json={"view": cfg["view"]},
+        headers={**_auth(admin_token), "If-Match": str(cfg["version"])},
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
+async def test_usage_counts_presentation_elements(client, admin_token, tmp_path, monkeypatch):
+    images_dir = _patch_dirs(monkeypatch, tmp_path)
+    _patch_builtin_dir(monkeypatch, tmp_path / "no-builtins")
+    (images_dir / "pic.png").write_bytes(_PNG_BYTES)
+    await _presentation_using(client, admin_token, "pic.png")
+    usage = (await client.get("/api/v1/images/pic.png/usage", headers=_auth(admin_token))).json()
+    assert usage == [{"board": "deck", "alias": "", "object_ids": ["e1"], "is_background": False}]
+
+
+@pytest.mark.asyncio
+async def test_an_image_used_on_a_hidden_board_is_neither_named_nor_deleted(
+    client, admin_token, tmp_path, monkeypatch
+):
+    images_dir = _patch_dirs(monkeypatch, tmp_path)
+    _patch_builtin_dir(monkeypatch, tmp_path / "no-builtins")
+    (images_dir / "pic.png").write_bytes(_PNG_BYTES)
+    await _presentation_using(client, admin_token, "pic.png")
+    monkeypatch.setattr("app.api.v1.images.can_view_board", lambda _u, _n: False)
+    usage = await client.get("/api/v1/images/pic.png/usage", headers=_auth(admin_token))
+    assert usage.json() == []
+    resp = await client.delete("/api/v1/images/pic.png?force=true", headers=_auth(admin_token))
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["usage"] == []
+    assert (images_dir / "pic.png").exists()
