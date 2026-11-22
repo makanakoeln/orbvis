@@ -1,6 +1,6 @@
 import type { BoardObject } from '@/types/api'
 
-import { SAFE_URL_SCHEMES } from './sanitize'
+import { SAFE_URL_SCHEMES, hasSafeUrlAuthority } from './sanitize'
 
 // Strip the trailing "/check_mk" segment (and trailing slash) from a stored
 // Checkmk GUI URL, leaving the site base every deep link is built from.
@@ -138,6 +138,10 @@ export function openUrl(url: string, target: string): void {
   }
   if (!SAFE_PROTOCOLS.includes(protocol)) {
     console.warn(`openUrl: blocked unsafe URL scheme: ${protocol}`)
+    return
+  }
+  if (!hasSafeUrlAuthority(url)) {
+    console.warn(`openUrl: blocked unsafe URL authority: ${url}`)
     return
   }
   const a = document.createElement('a')

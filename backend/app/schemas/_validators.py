@@ -22,6 +22,18 @@ _ALLOWED_URL_SCHEMES = frozenset(
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _URL_SCHEME = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")
 
+# These four are handed to a local OS handler that splits the URL into command
+# arguments, so the authority needs more than a scheme check: a user or host
+# starting with "-" arrives as an option (``ssh://-oProxyCommand=…@host`` runs a
+# command), and whitespace or a percent escape hides one argument inside another.
+# Keep in sync with OS_HANDLER_URL in frontend/src/utils/sanitize.ts.
+_OS_HANDLER_SCHEMES = frozenset({"ssh", "telnet", "rdp", "vnc"})
+_OS_HANDLER_URL = re.compile(
+    r"(?://)?(?:[A-Za-z0-9_.~][A-Za-z0-9_.~-]*@)?"
+    r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?"
+    r"(?:[/?#][^\s%\\]*)?"
+)
+
 
 # A click-through link may open a new tab or stay in the same frame. _top,
 # _parent or a named frame would let an object link replace the whole Checkmk
@@ -50,9 +62,17 @@ def validate_user_url(value: str | None) -> str | None:
     s = value.strip()
     if _CONTROL_CHARS.search(s):
         raise ValueError("URL must not contain control characters")
+    # Protocol-relative URLs (``//host/...``) inherit the page scheme and point
+    # off-site. A browser reads a backslash in a web URL as a slash.
+    if s.replace("\\", "/").startswith("//"):
+        raise ValueError("Protocol-relative URLs are not allowed")
     m = _URL_SCHEME.match(s)
-    if m and m.group(1).lower() not in _ALLOWED_URL_SCHEMES:
-        raise ValueError(f"URL scheme {m.group(1)!r} is not allowed")
+    if m:
+        scheme = m.group(1).lower()
+        if scheme not in _ALLOWED_URL_SCHEMES:
+            raise ValueError(f"URL scheme {m.group(1)!r} is not allowed")
+        if scheme in _OS_HANDLER_SCHEMES and not _OS_HANDLER_URL.fullmatch(s[m.end() :]):
+            raise ValueError("Remote access URL must start with [user@]host[:port]")
     return s
 
 

@@ -14,6 +14,7 @@ from app.connections.base import MetricHistoryResult
 from app.connections.livestatus import LivestatusConnection
 from app.core.image_security import is_safe_svg, is_valid_image
 from app.models.user import User
+from app.schemas._validators import validate_user_url
 from app.schemas.board import (
     BoardConfig,
     BoardCreate,
@@ -132,7 +133,6 @@ class TestBoardObjectUrlValidation:
             "vnc://kvm01",
             "/relative/path?x=1",
             "view.py?view_name=host",
-            "//cdn.example.com/x",
         ],
     )
     def test_accepts_safe_urls(self, field: str, url: str) -> None:
@@ -652,3 +652,28 @@ class TestMetricHistoryScope:
         monkeypatch.setattr(conn, "_fetch_cmk_graph_history", _history)
         await conn.get_metric_history("h", "CPU load", 0, 3600)
         assert seen == ["load1=0.5;;;0;"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ssh://-oProxyCommand=touch%20x@host",
+        "ssh://host -oProxyCommand=x",
+        "rdp://host%20/admin",
+        "telnet://user@-host",
+        "vnc://host\\\\x",
+        "//evil.example/phish",
+        "\\\\\\\\evil.example/phish",
+    ],
+)
+def test_user_url_refuses_handler_arguments_and_protocol_relative_urls(url: str) -> None:
+    with pytest.raises(ValueError):
+        validate_user_url(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["ssh://root@db01:2222", "vnc://[::1]:5900", "rdp://host/", "https://x/y?a=1", "/check_mk/"],
+)
+def test_user_url_keeps_ordinary_links(url: str) -> None:
+    assert validate_user_url(url) == url

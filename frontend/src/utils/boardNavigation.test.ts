@@ -98,6 +98,18 @@ describe('openUrl', () => {
     expect(targets).toEqual(['_blank', '_blank', '_self'])
   })
 
+  it('refuses a remote access URL a handler would read as options', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const hrefs = clickedHrefs(() => {
+      openUrl('ssh://-oProxyCommand=x@host', '_blank')
+      openUrl(' ssh://-oProxyCommand=x@host', '_blank')
+      openUrl('ssh://root@db01', '_blank')
+    })
+    expect(hrefs).toEqual(['ssh://root@db01'])
+    expect(warn).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
+  })
+
   it('refuses javascript: URLs even with embedded control characters', () => {
     // Each refusal warns about the blocked scheme; capture it so the warning is
     // asserted rather than leaking to the console.
