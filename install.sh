@@ -305,11 +305,12 @@ User=$SERVICE_USER
 Group=$SERVICE_USER
 WorkingDirectory=$INSTALL_DIR
 EnvironmentFile=$ENV_FILE
-ExecStart=$VENV_DIR/bin/uvicorn app.main:app \\
+ExecStart=$VENV_DIR/bin/python3 -P -m uvicorn app.main:app \\
     --host 127.0.0.1 \\
     --port $BACKEND_PORT \\
     --log-level warning \\
-    --timeout-graceful-shutdown 5
+    --timeout-graceful-shutdown 5 \\
+    --no-server-header
 Restart=on-failure
 RestartSec=5
 

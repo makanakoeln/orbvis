@@ -7,6 +7,7 @@ inspection can short-circuit without materialising a Request object.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Final
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
@@ -88,6 +89,14 @@ class RequestBodyLimitMiddleware:
         await self.app(scope, limited_receive, send)
 
 
+SECURITY_HEADERS: Final = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"SAMEORIGIN"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (b"x-xss-protection", b"1; mode=block"),
+)
+
+
 class SecurityHeadersMiddleware:
     """Add security-related HTTP headers to every response."""
 
@@ -101,13 +110,7 @@ class SecurityHeadersMiddleware:
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
-                headers = list(message.get("headers", []))
-                headers += [
-                    (b"x-content-type-options", b"nosniff"),
-                    (b"x-frame-options", b"SAMEORIGIN"),
-                    (b"referrer-policy", b"strict-origin-when-cross-origin"),
-                    (b"x-xss-protection", b"1; mode=block"),
-                ]
+                headers = [*message.get("headers", []), *SECURITY_HEADERS]
                 message = {**message, "headers": headers}
             await send(message)
 

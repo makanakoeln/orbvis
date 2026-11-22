@@ -13,7 +13,7 @@ from pathlib import Path
 from types import FrameType
 from typing import TypedDict
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from app.core.middleware import (
+    SECURITY_HEADERS,
     CSRFOriginMiddleware,
     MethodOverrideMiddleware,
     RequestBodyLimitMiddleware,
@@ -359,6 +360,19 @@ app.add_middleware(CSRFOriginMiddleware, allowed_origins=settings.allowed_origin
 app.add_middleware(RequestBodyLimitMiddleware, max_body_size=MAX_REQUEST_BODY_BYTES)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+async def _internal_error(_request: Request, _exc: Exception) -> Response:
+    # Starlette answers an unhandled error outside every middleware, so the
+    # security headers have to come with the response itself.
+    return PlainTextResponse(
+        "Internal Server Error",
+        status_code=500,
+        headers={name.decode(): value.decode() for name, value in SECURITY_HEADERS},
+    )
+
+
+app.add_exception_handler(Exception, _internal_error)
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(boards.router, prefix="/api/v1/boards", tags=["boards"])

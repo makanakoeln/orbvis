@@ -647,10 +647,11 @@ case "\$1" in
     # Schema is now ensured during the FastAPI lifespan (sqlite3.executescript).
     # setsid + nohup + </dev/null detaches from the calling session so SIGHUP
     # on \`omd su -i bash -c orbvis-setup\` exit doesn't take uvicorn down.
-    setsid nohup "\$VENV/bin/python3" -m uvicorn app.main:app \\
+    setsid nohup "\$VENV/bin/python3" -P -m uvicorn app.main:app \\
       --host 127.0.0.1 --port "\$PORT" \\
       --log-level warning \\
       --timeout-graceful-shutdown 5 \\
+      --no-server-header \\
       </dev/null >> "\$LOGFILE" 2>&1 &
     PID=\$!
     echo \$PID > "\$PIDFILE"

@@ -559,10 +559,11 @@ case "\$1" in
     # would fail with "No such file or directory".
     # setsid + nohup + </dev/null detaches from the calling session so SIGHUP
     # on the installer/restart caller's exit doesn't take uvicorn down.
-    setsid nohup "\$VENV/bin/python3" -m uvicorn \$APP \\
+    setsid nohup "\$VENV/bin/python3" -P -m uvicorn \$APP \\
       --host 127.0.0.1 --port "\$PORT" \\
       --log-level warning \\
       --timeout-graceful-shutdown 5 \\
+      --no-server-header \\
       </dev/null >> "\$LOGFILE" 2>&1 &
     PID=\$!
     echo \$PID > "\$PIDFILE"
