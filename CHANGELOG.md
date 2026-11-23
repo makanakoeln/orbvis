@@ -4,17 +4,31 @@ All notable changes to OrbVis are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-02
+
+Feature release on top of 0.6.0: Checkmk labels and object captions in
+templates, a Livestatus filter for radar boards, NagVis geo map import, a round
+of fixes for geo bundles and live streams, and a broad hardening pass. Support
+for Checkmk 3.0 follows its current builds.
+
+### Upgrade notes
+
+- **Reload open OrbVis tabs after the update.** Inside Checkmk, OrbVis sign-ins are now tied to the Checkmk session, so sign-ins from 0.6.0 end with the update. A tab left open across it stays *Offline* until reloaded. Sign-ins with a password (e.g. kiosk displays) sign in once more; from 0.7.0 on, a tab signed in through Checkmk renews itself silently, and any other one is taken to the login and back to its board
+- **Users kept to some sites** (*Monitored sites*) see the data of a connection only when OrbVis can tell which of their sites it reaches: the own site's Livestatus, or a TCP address of a site in the distributed monitoring setup. A TCP connection OrbVis cannot tie to a site shows them nothing, and the site log says so
+- **Location bundles with a precision other than the default** gather the hosts within a distance instead of on a coordinate grid; hosts near the former grid edges may join or leave such a bundle
+- Board backgrounds uploaded through OrbVis are renamed once on the update; boards keep showing them
 
 ### Features
 
 - **Checkmk labels in templates**: hover and context templates take `{{label:KEY}}` for a single Checkmk host/service label and `{{labels}}` for all of them, so a board can show operational names (rack position, SSB designation, owner) that only live in labels. Service objects see their host's labels too; on a key both define, the service label wins. Label values are HTML-escaped like other monitoring values. Labels now ship with the object state instead of only with the on-demand detail drawer, except in the all-hosts / all-services queries behind radar boards
 - **Object labels per board and instance-wide**: boards and Global settings gain a label template that captions every object and line without a label text of its own, plus an `Inherit / Always show / Never show` override that flips the caption of every object, line and worldmap marker at once instead of object by object
 - **Radar Livestatus filter**: radar boards showing all hosts or all services take an optional Livestatus filter (`Filter:` / `And:` / `Or:` / `Negate:` lines, like NagVis `dynmap_object_filter`), so a radar can show e.g. only the firewalls or only the non-OK interfaces. The settings preview follows the filter live; group-based radars are unchanged
+- **NagVis import of geo maps**: the importer converts NagVis worldmap and geomap maps into geo boards and imports every NagVis object type
 
 ### Security
 
 - Hover and context templates HTML-escape every value taken from the monitoring state (plugin output, alias, address, perf data, …), as Checkmk does by default. Previously a monitored device could inject tags the template sanitizer allows, such as images or links, through its plugin output. The template's own markup and values from the board configuration ({{name}}, {{host}}, {{service}}, {{group}}) still render as before. HTML in plugin output is no longer rendered in templates, even where the Checkmk rule *Escape HTML in service output* is disabled
+- Broader hardening of input validation, image handling, sign-in sessions and permission checks
 
 ### Fixed
 
@@ -23,6 +37,18 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Image objects now honour an explicit image size that is larger than the image's natural size (e.g. 24 px SVG icons), scaling up while keeping the aspect ratio; previously the size only capped the image
 - Map links to radar and presentation boards show the linked board's worst state instead of staying PENDING; the roll-up only read the stored objects, which these board types don't use for their members
 - Text-only objects show their state again: the text was colored by state only without a label color, but the properties dialog always stores one (white by default, NagVis imports usually black), so the state never showed. Text-only objects now have their own *Text color* setting: by state (default, also for existing objects) or a fixed color, white included. In text-only mode the properties dialog greys out *Show label* and the other fields without effect there (label color, max length, icon size, custom icon) and keeps the label fields that do apply editable even with *Show label* off. New *Border by state* and *Background by state* options frame or fill text-only objects in their state color instead of the label border / background (both off by default; state-colored text on a state background turns white)
+- Geo boards: a location bundle shows the hosts that are at its place now, not only the hosts stored with it, and its state follows exactly its member hosts
+- Geo boards: a line bound to a host that sits in a bundle ends at the bundle instead of at the hidden host marker
+- Geo boards: a location bundle's precision is offered in the properties dialog as a distance (from *The same spot* to *About 10 km*) and gathers the hosts within that distance
+- The OrbVis main menu entry and the board permissions show up again on current Checkmk 3.0 builds
+- Users kept to some sites get the data of a TCP connection however its address is written (host name, IP address, letter case) and also when it points at the own site's Livestatus TCP port
+- A board stream that drops reconnects with a fresh ticket and backs off instead of freezing the board; the rotated refresh token is kept, so the next renewal works
+- Renewing the sign-in no longer reloads the open board and no longer ends an edit in progress
+- The first stream byte goes out at once, closed tabs are noticed sooner, and open streams end on shutdown so the server stops at once (also bounded in the Docker image)
+- Autocomplete lists keep the input width, show long service names in full via tooltip and handle Escape, Enter and the arrow keys consistently
+- A presentation element switched to gadget mode loads its metrics
+- Text-only objects stay readable on a light state background
+- Map links to other boards respect the linked board's view permission
 
 ## [0.6.0] - 2026-06-12
 
