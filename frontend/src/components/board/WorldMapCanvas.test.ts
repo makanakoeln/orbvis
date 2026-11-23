@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useAuthStore } from '@/stores/auth'
-import type { BoardConfig, ObjectState } from '@/types/api'
+import type { BoardConfig, BoardObject, ObjectState } from '@/types/api'
 
 import WorldMapCanvas from './WorldMapCanvas.vue'
 
@@ -59,7 +59,7 @@ const leaflet = vi.hoisted(() => {
     map: vi.fn(() => mapStub),
     tileLayer: vi.fn(makeTileLayer),
     marker: vi.fn(makeMarker),
-    polyline: vi.fn(makePolyline),
+    polyline: vi.fn((_latlngs: [number, number][], _opts?: object) => makePolyline()),
     divIcon: vi.fn((opts: { html?: string }) => opts),
     point: vi.fn((x: number, y: number) => ({ x, y, distanceTo: () => 0 })),
     latLngBounds: vi.fn((pts: unknown) => pts),
@@ -239,5 +239,98 @@ describe('WorldMapCanvas', () => {
     wrapper.unmount()
     await flushPromises()
     expect(wrapper.exists()).toBe(false)
+  })
+})
+
+describe('WorldMapCanvas with a bundled host', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    )
+  })
+
+  const bundle: BoardObject = {
+    id: 'bundle_1',
+    type: 'dyngroup',
+    x: 0,
+    y: 0,
+    lat: 50,
+    lng: 8,
+    bundle_kind: 'static',
+    bundle_hosts: ['berlin-host'],
+    url_target: '_blank'
+  }
+
+  function line(extra: Partial<BoardObject>): BoardObject {
+    return {
+      id: 'line_1',
+      type: 'line',
+      x: 0,
+      y: 0,
+      lat: 40,
+      lng: 2,
+      lat2: 52.52,
+      lng2: 13.405,
+      url_target: '_blank',
+      ...extra
+    }
+  }
+
+  async function render(objects: BoardObject[], editMode = true) {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAuthStore().accessToken = 'token'
+    const config = { ...sampleConfig(), objects }
+    const wrapper = mount(WorldMapCanvas, {
+      props: { ...baseProps, config, editMode },
+      global: { plugins: [pinia] }
+    })
+    await flushPromises()
+    const lines = leaflet.L.polyline.mock.calls.map((c) => c[0])
+    const html = leaflet.L.divIcon.mock.calls.map((c) => c[0]?.html ?? '').join('')
+    wrapper.unmount()
+    return { lines, html }
+  }
+
+  it('ends a line bound to the host at the bundle standing in for it', async () => {
+    const host = sampleConfig().objects[0]!
+    const { lines, html } = await render([host, bundle, line({ end_ref: 'h1' })])
+    expect(lines).toContainEqual([
+      [40, 2],
+      [50, 8]
+    ])
+    expect(html).not.toContain('data-object-id="h1"')
+    expect(html).toContain('data-object-id="bundle_1"')
+  })
+
+  it('ends a line bound to an automap host that joined a bundle at the bundle', async () => {
+    const located = { ...bundle, bundle_kind: 'location' as const, bundle_hosts: ['srv1'] }
+    const { lines } = await render([
+      { ...located, live_bundle_hosts: ['srv1', 'srv2'] },
+      line({ end_ref: 'auto:srv2' })
+    ])
+    expect(lines).toContainEqual([
+      [40, 2],
+      [50, 8]
+    ])
+  })
+
+  it('draws a line whose two ends are in the same bundle only in the editor', async () => {
+    const host = sampleConfig().objects[0]!
+    const host2 = { ...host, id: 'h2', host_name: 'hamburg-host' }
+    const both = { ...bundle, bundle_hosts: ['berlin-host', 'hamburg-host'] }
+    const objects = [host, host2, both, line({ start_ref: 'h1', end_ref: 'h2' })]
+    expect((await render(objects, false)).lines).toEqual([])
+    vi.clearAllMocks()
+    expect((await render(objects, true)).lines).toContainEqual([
+      [50, 8],
+      [50, 8]
+    ])
   })
 })

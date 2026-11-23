@@ -14,7 +14,7 @@ import type {
 import { useAuthStore } from './auth'
 
 // Ids of the automap's transient host markers (backend ``_AUTO_PREFIX``).
-const AUTO_PREFIX = 'auto:'
+export const AUTO_PREFIX = 'auto:'
 
 function sameHosts(a: string[] | null | undefined, b: string[] | null | undefined): boolean {
   if (a == null || b == null) return (a == null) === (b == null)

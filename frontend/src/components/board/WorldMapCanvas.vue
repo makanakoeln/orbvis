@@ -22,6 +22,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { authApi } from '@/api/client'
 import { useMarquee } from '@/composables/useMarquee'
 import { useAuthStore } from '@/stores/auth'
+import { AUTO_PREFIX } from '@/stores/boards'
 import { useSettingsStore } from '@/stores/settings'
 import type {
   BoardConfig,
@@ -32,6 +33,7 @@ import type {
 } from '@/types/api'
 import { imageAssetUrl } from '@/utils/assetUrl'
 import { safeTileUrl } from '@/utils/autoLoadUrl'
+import { bundleByHost, hidingBundle } from '@/utils/bundleMembers'
 import { cssColor } from '@/utils/cssColor'
 import { type GroupMember, applyGroupDelta, collectGroupMembers } from '@/utils/groupDrag'
 import { getBoardObjectName } from '@/utils/naming'
@@ -349,13 +351,10 @@ function makeDivIcon(obj: BoardObjectType): L.DivIcon {
 
 function syncMarkers() {
   if (!leafletMap) return
-  const bundled = new Set(
-    // Stored members only: the backend already leaves out the automap markers of
-    // hosts that joined a bundle, and stored host objects stay selectable.
-    props.config.objects.flatMap((o) => (o.bundle_kind ? (o.bundle_hosts ?? []) : []))
-  )
+  // Stored members only: the backend already leaves out the automap markers of
+  // hosts that joined a bundle, and stored host objects stay selectable.
   const objects = props.config.objects.filter(
-    (o) => o.type !== 'line' && !(o.type === 'host' && o.host_name && bundled.has(o.host_name))
+    (o) => o.type !== 'line' && !hidingBundle(o, objectIndex.value.hidden)
   )
   const currentIds = new Set(objects.map((o) => o.id))
 
@@ -407,7 +406,9 @@ function syncMarkers() {
       })
       marker.on('dragstart', () => {
         _markerDragging = true
-        _geoGroup = collectGroupMembers(props.config.objects, props.selectedIds, objId, (o) =>
+        // Hosts hidden in a bundle stay where they are.
+        const shown = props.config.objects.filter((o) => !hidingBundle(o, objectIndex.value.hidden))
+        _geoGroup = collectGroupMembers(shown, props.selectedIds, objId, (o) =>
           o.lat != null && o.lng != null ? [o.lat, o.lng] : null
         )
         _geoDragStart = _geoGroup.length ? marker.getLatLng() : null
@@ -583,6 +584,7 @@ function onMarqueeUp() {
   if (!wasMoved) return
   const ids = props.config.objects
     .filter((o) => o.type !== 'line' && o.lat != null && o.lng != null)
+    .filter((o) => !hidingBundle(o, objectIndex.value.hidden))
     .filter((o) => {
       const p = leafletMap!.latLngToContainerPoint([o.lat!, o.lng!])
       return p.x >= r.left && p.x <= r.left + r.width && p.y >= r.top && p.y <= r.top + r.height
@@ -605,19 +607,51 @@ function onMarqueeStart(e: L.LeafletMouseEvent) {
   document.addEventListener('mouseup', onMarqueeUp, true)
 }
 
+// Built once per object change, not per line or drag frame.
+const objectIndex = computed(() => {
+  const objects = props.config.objects
+  return {
+    byId: new Map(objects.map((o) => [o.id, o])),
+    hidden: bundleByHost(objects),
+    joined: bundleByHost(objects, true)
+  }
+})
+
+// The object a line end bound to ``refId`` attaches to. A bundled host is
+// hidden, so its lines end at the bundle standing in for it; an automap host
+// that joined a location bundle is gone from the board, so it is looked up there.
+function lineAnchor(refId: string): BoardObjectType | undefined {
+  const { byId, hidden, joined } = objectIndex.value
+  const o = byId.get(refId)
+  if (o) return hidingBundle(o, hidden) ?? o
+  return refId.startsWith(AUTO_PREFIX) ? joined.get(refId.slice(AUTO_PREFIX.length)) : undefined
+}
+
 // Geo lines anchor on the marker's coordinate (its centre); unlike static
 // boards there is no icon-edge inset, since a marker sits at a single lat/lng.
 function boundEndpoint(refId: string | null | undefined): [number, number] | null {
   if (!refId) return null
-  const live = _liveObjPos.get(refId)
+  const o = lineAnchor(refId)
+  if (!o) return null
+  const live = _liveObjPos.get(o.id)
   if (live) return live
-  const o = props.config.objects.find((obj) => obj.id === refId)
-  return o && o.lat != null && o.lng != null ? [o.lat, o.lng] : null
+  return o.lat != null && o.lng != null ? [o.lat, o.lng] : null
+}
+
+// Both ends inside the same bundle: the line has no length left to show. The
+// editor still draws it, so it can be deleted.
+function collapsedInBundle(line: BoardObjectType): boolean {
+  if (props.editMode || !line.start_ref || !line.end_ref) return false
+  const a = lineAnchor(line.start_ref)
+  return !!a?.bundle_kind && a === lineAnchor(line.end_ref)
 }
 
 function hasBoundLines(objId: string): boolean {
   return props.config.objects.some(
-    (o) => o.type === 'line' && (o.start_ref === objId || o.end_ref === objId)
+    (o) =>
+      o.type === 'line' &&
+      ((!!o.start_ref && lineAnchor(o.start_ref)?.id === objId) ||
+        (!!o.end_ref && lineAnchor(o.end_ref)?.id === objId))
   )
 }
 
@@ -642,6 +676,14 @@ function nudgedHandle(
   return [ll.lat, ll.lng]
 }
 
+// The ref to store for a line end dropped on marker ``found``: a binding to a
+// hidden host is kept when dropped back on the bundle standing in for it.
+function bindRef(lineId: string, end: 1 | 2, found: string): string {
+  const line = objectIndex.value.byId.get(lineId)
+  const current = end === 1 ? line?.start_ref : line?.end_ref
+  return current && lineAnchor(current)?.id === found ? current : found
+}
+
 // Nearest non-line marker within ~24 screen px of a dropped handle, for binding.
 function markerNear(latlng: L.LatLng, lineId: string): string | null {
   if (!leafletMap) return null
@@ -650,6 +692,7 @@ function markerNear(latlng: L.LatLng, lineId: string): string | null {
   let bestDist = 24
   for (const obj of props.config.objects) {
     if (obj.id === lineId || obj.type === 'line' || obj.lat == null || obj.lng == null) continue
+    if (hidingBundle(obj, objectIndex.value.hidden)) continue
     const d = p.distanceTo(leafletMap.latLngToContainerPoint([obj.lat, obj.lng]))
     if (d <= bestDist) {
       bestDist = d
@@ -662,7 +705,13 @@ function markerNear(latlng: L.LatLng, lineId: string): string | null {
 function syncLines() {
   if (!leafletMap) return
   const lineObjs = props.config.objects.filter(
-    (o) => o.type === 'line' && o.lat != null && o.lng != null && o.lat2 != null && o.lng2 != null
+    (o) =>
+      o.type === 'line' &&
+      o.lat != null &&
+      o.lng != null &&
+      o.lat2 != null &&
+      o.lng2 != null &&
+      !collapsedInBundle(o)
   )
   const currentIds = new Set(lineObjs.map((o) => o.id))
 
@@ -808,7 +857,14 @@ function syncLines() {
         const ref = markerNear(pos, objId)
         if (ref) {
           const o = props.config.objects.find((x) => x.id === ref)
-          emit('endpoint-bind', objId, 1, o?.lat ?? pos.lat, o?.lng ?? pos.lng, ref)
+          emit(
+            'endpoint-bind',
+            objId,
+            1,
+            o?.lat ?? pos.lat,
+            o?.lng ?? pos.lng,
+            bindRef(objId, 1, ref)
+          )
         } else {
           emit('endpoint-bind', objId, 1, pos.lat, pos.lng, null)
         }
@@ -818,7 +874,14 @@ function syncLines() {
         const ref = markerNear(pos, objId)
         if (ref) {
           const o = props.config.objects.find((x) => x.id === ref)
-          emit('endpoint-bind', objId, 2, o?.lat ?? pos.lat, o?.lng ?? pos.lng, ref)
+          emit(
+            'endpoint-bind',
+            objId,
+            2,
+            o?.lat ?? pos.lat,
+            o?.lng ?? pos.lng,
+            bindRef(objId, 2, ref)
+          )
         } else {
           emit('endpoint-bind', objId, 2, pos.lat, pos.lng, null)
         }
