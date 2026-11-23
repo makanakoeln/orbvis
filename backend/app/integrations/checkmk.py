@@ -101,11 +101,10 @@ def exec_mk_file(path: Path, defaults: dict[str, Any]) -> dict[str, Any]:
 MonitoringCore = Literal["cmc", "nagios"]
 
 
-def get_monitoring_core() -> MonitoringCore | None:
-    """Return 'cmc', 'nagios', or None (not in OMD or file unreadable).
+def site_conf_value(key: str) -> str | None:
+    """A ``CONFIG_*`` value of $OMD_ROOT/etc/omd/site.conf, None if not there.
 
-    Reads CONFIG_CORE from $OMD_ROOT/etc/omd/site.conf — stable across CMK 2.3–master.
-    Never raises; fails safe (returns None) so callers can show all UI fields.
+    The file is stable across CMK 2.3–master. Never raises.
     """
     if not settings.checkmk_omd_root:
         return None
@@ -113,15 +112,24 @@ def get_monitoring_core() -> MonitoringCore | None:
     try:
         text = site_conf.read_text(encoding="utf-8")
     except OSError as exc:
-        log.debug("get_monitoring_core: cannot read %s: %s", site_conf, exc)
+        log.debug("site.conf: cannot read %s: %s", site_conf, exc)
         return None
     for line in text.splitlines():
-        if line.strip().startswith("CONFIG_CORE="):
-            value = line.split("=", 1)[1].strip().strip("'\"")
-            if value in ("cmc", "nagios"):
-                return value  # type: ignore[return-value]
-            return None
-    log.debug("get_monitoring_core: CONFIG_CORE not found in %s", site_conf)
+        if line.strip().startswith(f"{key}="):
+            return line.split("=", 1)[1].strip().strip("'\"")
+    return None
+
+
+def get_monitoring_core() -> MonitoringCore | None:
+    """Return 'cmc', 'nagios', or None (not in OMD or file unreadable).
+
+    Fails safe (returns None) so callers can show all UI fields.
+    """
+    value = site_conf_value("CONFIG_CORE")
+    if value == "cmc":
+        return "cmc"
+    if value == "nagios":
+        return "nagios"
     return None
 
 

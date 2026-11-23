@@ -986,9 +986,13 @@ class LivestatusConnection(ConnectionBase):
         # is required to also reach remote-site hosts/services.
         self._local_socket = _is_central_local_socket(host, socket_path)
         # The site a TCP connection reaches, as sites.mk names it (None: unknown).
+        # Spellings are matched here; a name for an IP only once a user kept to
+        # some sites asks, as that blocks on DNS (see _settle_socket_site).
+        tcp_in_cmk = bool(host and settings.checkmk_omd_root)
         self._socket_site = (
-            _cmk_sites.site_at(host, port) if host and settings.checkmk_omd_root else None
+            _cmk_sites.site_at(host, port, resolve=False) if host and tcp_in_cmk else None
         )
+        self._socket_site_unsettled = tcp_in_cmk and self._socket_site is None
         self._sites: dict[str, dict[str, object]] | None = (
             _cmk_sites.load_sites() if self._local_socket else None
         )
@@ -1110,6 +1114,7 @@ class LivestatusConnection(ConnectionBase):
         return await self._visible_on(query, site_id)
 
     async def _visible_on(self, query: str, site_id: str | None) -> bool:
+        await self._settle_socket_site()
         if not self.site_in_scope(site_id):
             return False
         rows = await self._query_with_site(query)
@@ -2584,6 +2589,8 @@ class LivestatusConnection(ConnectionBase):
         *lql* is the bare query — same contract as ``_run_multisite_sync``.
         """
         scope = _scope_ctx.get()
+        if scope.sites is not None:
+            self._settle_socket_site_sync()
         if self._own_site_out_of_scope(scope):
             return []
         headers = _auth_user_header(scope.auth_user)
@@ -2718,6 +2725,24 @@ class LivestatusConnection(ConnectionBase):
             self._log_dead_site_transitions(mc.dead_sites())
             return list(rows)
 
+    def _settle_socket_site_sync(self) -> None:
+        """Resolve the site of a TCP socket by name; blocks, so off the loop."""
+        if not self._socket_site_unsettled:
+            return
+        self._socket_site = _cmk_sites.site_at(self._host or "", self._port)
+        self._socket_site_unsettled = False
+        if self._socket_site is None:
+            logger.warning(
+                "Livestatus %s:%s is no site of this Checkmk (sites.mk); users with "
+                "restricted monitored sites get no data through it",
+                self._host,
+                self._port,
+            )
+
+    async def _settle_socket_site(self) -> None:
+        if self._socket_site_unsettled and _scope_ctx.get().sites is not None:
+            await asyncio.to_thread(self._settle_socket_site_sync)
+
     def _own_site_out_of_scope(self, scope: MonitoringScope) -> bool:
         """Whether the site of an unfederated connection is outside the user's sites.
 
@@ -2811,6 +2836,7 @@ class LivestatusConnection(ConnectionBase):
         raise AssertionError("unreachable")  # pragma: no cover
 
     async def _query_raw(self, query: str) -> list[LivestatusRow]:
+        await self._settle_socket_site()
         scope = _scope_ctx.get()
         if self._own_site_out_of_scope(scope):
             return []

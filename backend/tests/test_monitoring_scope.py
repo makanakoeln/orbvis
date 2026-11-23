@@ -306,6 +306,41 @@ def test_a_tcp_socket_counts_as_the_site_sites_mk_names_for_it(tmp_path, monkeyp
         ls_mod._scope_ctx.reset(token)
 
 
+@pytest.mark.asyncio
+async def test_a_tcp_socket_named_by_a_name_for_its_ip_is_resolved_only_off_the_loop(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", str(tmp_path))
+    sites_mk = tmp_path / "etc" / "check_mk" / "multisite.d" / "sites.mk"
+    sites_mk.parent.mkdir(parents=True)
+    sites_mk.write_text(
+        "sites.update({'branch1': {'socket': ('tcp', {'address': ('10.0.0.5', 6557),"
+        " 'tls': ('plain_text', {})})}})\n"
+    )
+    lookups: list[str] = []
+
+    def addresses(host: str) -> frozenset[str]:
+        lookups.append(host)
+        return frozenset({"10.0.0.5"})
+
+    monkeypatch.setattr("app.integrations.checkmk_sites._addresses", addresses)
+    conn = LivestatusConnection(host="branch1.example", port=6557)
+    assert lookups == []
+
+    async def no_socket():
+        raise AssertionError("queried")
+
+    monkeypatch.setattr(conn, "_open_connection", no_socket)
+    async with conn.with_monitoring_scope(MonitoringScope(auth_user="guest")):
+        with pytest.raises(AssertionError, match="queried"):
+            await conn._query_raw("GET hosts\n")
+    assert lookups == []
+    async with conn.with_monitoring_scope(MonitoringScope(sites=frozenset({"branch1"}))):
+        with pytest.raises(AssertionError, match="queried"):
+            await conn._query_raw("GET hosts\n")
+    assert lookups
+
+
 def test_a_profile_that_could_not_be_read_is_asked_for_again(monkeypatch) -> None:
     monkeypatch.setattr("app.core.config.settings.checkmk_omd_root", "/omd/sites/x")
     profiles = iter([{}, {"roles": ["user"]}])

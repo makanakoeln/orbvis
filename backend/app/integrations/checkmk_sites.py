@@ -21,7 +21,9 @@ The bodies are trivial and stable across the WATO site-spec contract.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -157,10 +159,89 @@ def load_sites() -> dict[str, dict[str, Any]] | None:
     return out or None
 
 
-def site_at(host: str, port: int) -> str | None:
+def _canonical_host(host: str) -> str:
+    """*host* as one spelling: lower case, no trailing dot, no IPv6 brackets,
+    an IP address in its compressed form."""
+    h = host.strip().lower().rstrip(".")
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    try:
+        return ipaddress.ip_address(h).compressed
+    except ValueError:
+        return h
+
+
+_resolved: dict[str, frozenset[str]] = {}
+
+
+def _addresses(host: str) -> frozenset[str]:
+    """The IP addresses *host* resolves to (empty if it does not).
+
+    Blocks on DNS: never call it on the event loop. A failed lookup is not
+    kept, so a resolver that was down at the time does not stick.
+    """
+    if host in _resolved:
+        return _resolved[host]
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return frozenset()
+    out: set[str] = set()
+    for info in infos:
+        try:
+            out.add(ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]).compressed)
+        except ValueError:
+            continue
+    if out and len(_resolved) < 256:
+        _resolved[host] = frozenset(out)
+    return frozenset(out)
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_own_host(host: str, resolve: bool) -> bool:
+    if _is_loopback(host):
+        return True
+    if not resolve:
+        return False
+    addrs = _addresses(host)
+    if not addrs:
+        return False
+    if all(ipaddress.ip_address(a).is_loopback for a in addrs):
+        return True
+    own = _addresses(socket.gethostname()) | _addresses(socket.getfqdn())
+    return bool(addrs & own)
+
+
+def _own_site_at(host: str, port: int, resolve: bool) -> str | None:
+    """The own site, when *host*:*port* is its Livestatus TCP port.
+
+    sites.mk keeps the own site as a local socket, without an address.
+    """
+    if not settings.checkmk_site:
+        return None
+    if _cmk_integration.site_conf_value("CONFIG_LIVESTATUS_TCP") != "on":
+        return None
+    own_port = _cmk_integration.site_conf_value("CONFIG_LIVESTATUS_TCP_PORT")
+    if own_port is None or not own_port.isdigit() or int(own_port) != port:
+        return None
+    return settings.checkmk_site if _is_own_host(host, resolve) else None
+
+
+def site_at(host: str, port: int, resolve: bool = True) -> str | None:
     """The configured site whose Livestatus listens on *host*:*port*, if one does.
 
     A connection to it is not federated, so this names the site its rows are of.
+    The address may be spelled differently from sites.mk (case, IP form); it
+    may also be the own site's Livestatus TCP port. Only with *resolve* does it
+    also match a name for an IP, which blocks on DNS.
     """
     p = _sites_mk_path()
     if p is None or not p.is_file():
@@ -172,11 +253,29 @@ def site_at(host: str, port: int) -> str | None:
         return None
     if not isinstance(raw, dict):
         return None
+    tcp: list[tuple[str, str, int]] = []
     for site_id, spec in raw.items():
         sock = spec.get("socket") if isinstance(spec, dict) else None
         if not (isinstance(sock, tuple) and len(sock) == 2 and sock[0] in ("tcp", "tcp6")):
             continue
         address = sock[1].get("address") if isinstance(sock[1], dict) else None
-        if isinstance(address, tuple | list) and tuple(address) == (host, port):
-            return str(site_id)
+        if (
+            isinstance(address, tuple | list)
+            and len(address) == 2
+            and isinstance(address[0], str)
+            and isinstance(address[1], int)
+        ):
+            tcp.append((str(site_id), address[0], address[1]))
+    wanted = _canonical_host(host)
+    for site_id, site_host, site_port in tcp:
+        if site_port == port and _canonical_host(site_host) == wanted:
+            return site_id
+    if own := _own_site_at(wanted, port, resolve):
+        return own
+    if not resolve:
+        return None
+    addrs = _addresses(wanted)
+    for site_id, site_host, site_port in tcp:
+        if site_port == port and addrs & _addresses(_canonical_host(site_host)):
+            return site_id
     return None
