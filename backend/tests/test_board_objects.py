@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.core.image_security import is_valid_image as _is_valid_image
+from app.services import state_service
 
 
 def _patch(monkeypatch, tmp_path):
@@ -349,3 +352,75 @@ async def test_a_bundle_refuses_members_no_filter_can_name(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code in (400, 422)
+
+
+@pytest.mark.asyncio
+async def test_a_location_bundle_comes_with_the_hosts_now_at_its_place(
+    client, admin_token, tmp_path, monkeypatch, mock_connection
+):
+    _patch(monkeypatch, tmp_path)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    await client.post(
+        "/api/v1/boards",
+        json={
+            "name": "geo",
+            "alias": "Geo",
+            "view": {"type": "worldmap", "auto_source": "all_hosts"},
+        },
+        headers=headers,
+    )
+    await client.post(
+        "/api/v1/boards/geo/objects",
+        json={
+            "id": "bundle_1",
+            "type": "dyngroup",
+            "bundle_kind": "location",
+            "bundle_hosts": ["srv1"],
+            "lat": 1.0,
+            "lng": 2.0,
+        },
+        headers=headers,
+    )
+    mock_connection.get_hosts_with_geo = AsyncMock(
+        return_value=[
+            {"name": "srv1", "alias": "srv1", "lat": 1.0, "lng": 2.0},
+            {"name": "srv2", "alias": "srv2", "lat": 1.0, "lng": 2.0},
+            {"name": "srv3", "alias": "srv3", "lat": 5.0, "lng": 6.0},
+        ]
+    )
+    monkeypatch.setattr(state_service, "get_connection", lambda _cid: mock_connection)
+
+    response = await client.get("/api/v1/boards/geo/auto-objects", headers=headers)
+    assert response.status_code == 200
+    by_id = {o["id"]: o for o in response.json()}
+    assert by_id["bundle_1"]["bundle_hosts"] == ["srv1", "srv2"]
+    assert "auto:srv2" not in by_id
+    assert "auto:srv3" in by_id
+
+
+@pytest.mark.asyncio
+async def test_a_worldmap_without_automap_has_no_auto_objects(
+    client, admin_token, tmp_path, monkeypatch, mock_connection
+):
+    _patch(monkeypatch, tmp_path)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    await client.post(
+        "/api/v1/boards",
+        json={"name": "geo", "alias": "Geo", "view": {"type": "worldmap"}},
+        headers=headers,
+    )
+    await client.post(
+        "/api/v1/boards/geo/objects",
+        json={
+            "id": "bundle_1",
+            "type": "dyngroup",
+            "bundle_kind": "location",
+            "bundle_hosts": ["srv1"],
+            "lat": 1.0,
+            "lng": 2.0,
+        },
+        headers=headers,
+    )
+    monkeypatch.setattr(state_service, "get_connection", lambda _cid: mock_connection)
+    response = await client.get("/api/v1/boards/geo/auto-objects", headers=headers)
+    assert response.json() == []

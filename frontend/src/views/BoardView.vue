@@ -1337,6 +1337,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useStatesStore } from '@/stores/states'
 import type { BoardObject, BulkAckTarget, ObjectState, ServiceLayout } from '@/types/api'
 import { buildCheckmkUrl, openUrl } from '@/utils/boardNavigation'
+import { memberFilter } from '@/utils/bundleMembers'
 import { isValidLqlFilter } from '@/utils/lqlFilter'
 import { getBoardObjectIdentifier, getBoardObjectName, getObjectTypeLabel } from '@/utils/naming'
 import { PREVIEW_EDIT, PREVIEW_READY } from '@/utils/previewBridge'
@@ -1692,6 +1693,18 @@ const detailActions = useObjectActions(
   () => {}
 )
 
+// Follow the shown object when a refresh replaces it (live bundle members).
+watch(
+  () => {
+    const shown = detailDrawerObject.value
+    return shown && boardConfig.value?.objects.find((o) => o.id === shown.id)
+  },
+  (now) => {
+    const shown = detailDrawerObject.value
+    if (now && shown && now !== shown && now.type === shown.type) detailDrawerObject.value = now
+  }
+)
+
 function openDetail(obj: BoardObject) {
   // A line is a visual relation between two endpoints, but in monitoring
   // terms it represents either the host or the host's service (whichever
@@ -1915,7 +1928,7 @@ function objectHasMonitoringTarget(obj: BoardObject): boolean {
     case 'servicegroup':
       return Boolean(obj.group_name)
     case 'dyngroup':
-      return Boolean(obj.object_filter)
+      return Boolean(memberFilter(obj))
     case 'aggregation':
       return Boolean(obj.aggregation_id)
     default:

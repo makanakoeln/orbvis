@@ -47,6 +47,7 @@ from app.schemas.board import (
     BoardPermissionsRead,
     BoardRead,
     BoardUpdate,
+    WorldmapView,
 )
 from app.services import board_service, connection_service, state_service
 from app.services.cfg_parser import cfg_to_board
@@ -276,7 +277,8 @@ async def get_auto_objects(
 
     Empty for boards without ``auto_source`` configured. The objects are
     transient — they're never persisted, so the editor only ever sees the
-    operator's curated set.
+    operator's curated set. Location bundles come along with the hosts now at
+    their place; the client shows them instead of the stored member list.
     """
     _require_board_view(name, current_user)
     cfg = board_service.get_board(name)
@@ -284,6 +286,8 @@ async def get_auto_objects(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Board '{name}' not found"
         )
+    if not isinstance(cfg.view, WorldmapView) or cfg.view.auto_source is None:
+        return []
     connection = state_service.get_connection(cfg.connection_id)
     if connection is None:
         return []
@@ -292,7 +296,7 @@ async def get_auto_objects(
     ):
         inflated = await state_service.inflate_auto_objects(cfg, connection)
     persisted_ids = {o.id for o in cfg.objects}
-    return [o for o in inflated if o.id not in persisted_ids]
+    return [o for o in inflated if o.id not in persisted_ids or o.bundle_kind == "location"]
 
 
 @router.put("/{name}", response_model=BoardConfig)

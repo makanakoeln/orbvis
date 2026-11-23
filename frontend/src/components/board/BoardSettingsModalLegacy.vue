@@ -1186,7 +1186,7 @@ async function save() {
     // from the boards list, another board may be on screen.
     localVersion.value = updated.version ?? localVersion.value
     if (boardsStore.currentBoard?.name === updated.name) {
-      boardsStore.currentBoard = updated
+      boardsStore.adoptBoard(updated)
     }
     emit('updated')
     emit('close')

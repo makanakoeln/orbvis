@@ -796,6 +796,7 @@ import { useIsDark } from '@/composables/useTheme'
 import { useAuthStore } from '@/stores/auth'
 import type { BoardObject, BulkAckTarget, ObjectState } from '@/types/api'
 import { buildCheckmkUrl, stripCheckmkBase, summarySubject } from '@/utils/boardNavigation'
+import { bundleHosts } from '@/utils/bundleMembers'
 import { getBoardObjectName, getObjectTypeLabel } from '@/utils/naming'
 import { stateColor } from '@/utils/stateColors'
 import { formatRelativeDuration, formatRelativeFuture } from '@/utils/time'
@@ -1001,7 +1002,8 @@ const sinceText = computed(() => {
 
 const dyngroupHosts = computed<string[] | null>(() => {
   if (props.object?.type !== 'dyngroup') return null
-  if (props.object.bundle_hosts?.length) return props.object.bundle_hosts
+  const bundled = bundleHosts(props.object)
+  if (bundled.length) return bundled
   const hosts = [...new Set(groupMembers.value.map((m) => m.host).filter(Boolean))]
   return hosts.length ? hosts : null
 })

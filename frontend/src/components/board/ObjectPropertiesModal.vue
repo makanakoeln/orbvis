@@ -119,7 +119,7 @@
               <template v-if="object.type === 'dyngroup' && isBundle">
                 <div class="field-row">
                   <label class="field-label">{{ _t('Bundled hosts') }}</label>
-                  <span class="orb-props__grow">{{ (object.bundle_hosts ?? []).join(', ') }}</span>
+                  <span class="orb-props__grow">{{ bundleHosts(object).join(', ') }}</span>
                 </div>
                 <p class="orb-props__note">
                   {{
@@ -1121,6 +1121,7 @@ import { useObjectFormData } from '@/composables/useObjectFormData'
 import { usePropertiesPopover } from '@/composables/usePropertiesPopover'
 import type { BoardObject, LinePerfdataLabel, ObjectState } from '@/types/api'
 import { buildCheckmkViewUrl } from '@/utils/boardNavigation'
+import { bundleHosts } from '@/utils/bundleMembers'
 import { linePerfdataLabelOptions, lineStyleOptions } from '@/utils/dropdownOptions'
 import { GADGET_DEFAULT_SIZE } from '@/utils/gadget'
 import { getBoardObjectIdentifier } from '@/utils/naming'

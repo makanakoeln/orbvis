@@ -203,6 +203,7 @@ import {
   buildServiceStateViewUrl,
   summarySubject
 } from '@/utils/boardNavigation'
+import { bundleHosts } from '@/utils/bundleMembers'
 import { VISUAL_ONLY_TYPES, getBoardObjectIdentifier, getObjectTypeLabel } from '@/utils/naming'
 import { type PerfMetric, parsePerfData, utilColor, utilPercent } from '@/utils/perf'
 import { sanitizeTemplateHtml } from '@/utils/sanitize'
@@ -382,7 +383,7 @@ onMounted(() => {
 onMounted(() => {
   if (
     props.object.type === 'dyngroup' &&
-    !props.object.bundle_hosts?.length &&
+    !bundleHosts(props.object).length &&
     props.object.object_filter &&
     props.connectionId &&
     props.checkmkUrl &&
@@ -562,8 +563,8 @@ interface PillRow {
 // the lazily-fetched member list for hand-written dyngroups).
 const dyngroupHostSet = computed<string[] | null>(() =>
   props.object.type === 'dyngroup'
-    ? props.object.bundle_hosts?.length
-      ? props.object.bundle_hosts
+    ? bundleHosts(props.object).length
+      ? bundleHosts(props.object)
       : dyngroupMemberHosts.value
     : null
 )

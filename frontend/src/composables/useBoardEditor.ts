@@ -6,7 +6,7 @@ import { type Ref, computed, getCurrentInstance, onBeforeUnmount, reactive, ref,
 import { boardsApi } from '@/api/client'
 import { useToast } from '@/composables/useToast'
 import { useAuthStore } from '@/stores/auth'
-import { useBoardsStore } from '@/stores/boards'
+import { changesAutomap, shapesAutomap, useBoardsStore } from '@/stores/boards'
 import { useSettingsStore } from '@/stores/settings'
 import type { BoardObject, ObjectType } from '@/types/api'
 import usei18n from '@/vendor/cmk/lib/i18n'
@@ -145,16 +145,24 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
       for (const id of ids) {
         await boardsApi.deleteObject(mapName.value, id, auth.accessToken!)
       }
+      const shaping = _shapesAutomap(ids)
       if (boardsStore.currentBoard) {
         boardsStore.currentBoard.objects = boardsStore.currentBoard.objects.filter(
           (o) => !ids.includes(o.id)
         )
         _clearDanglingRefs(ids)
       }
+      if (shaping) void boardsStore.refreshAutoObjects()
     } catch (e) {
       _reportError(_t('Deleting failed'), e)
       await onMapChange()
     }
+  }
+
+  function _shapesAutomap(ids: string[]): boolean {
+    return (boardsStore.currentBoard?.objects ?? []).some(
+      (o) => ids.includes(o.id) && shapesAutomap(o)
+    )
   }
 
   function _clearDanglingRefs(removedIds: string[]) {
@@ -507,7 +515,17 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
     const objects = boardsStore.currentBoard?.objects
     if (objects && updated) {
       const idx = objects.findIndex((o) => o.id === id)
-      if (idx !== -1) objects[idx] = updated
+      const current = objects[idx]
+      if (current) {
+        // The saved object carries no live members. Keep the shown ones unless
+        // the edit changed the place or the hosts; those are unknown until refreshed.
+        const changed = changesAutomap(current, updated)
+        objects[idx] = changed ? updated : (boardsStore.keepTransient([updated])[0] ?? updated)
+        if (changed) {
+          boardsStore.forgetLiveMembers(updated)
+          void boardsStore.refreshAutoObjects()
+        }
+      }
     }
   }
 
@@ -639,7 +657,9 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
   async function _persistNewObject(obj: BoardObject) {
     try {
       const newConfig = await boardsApi.addObject(mapName.value, obj, auth.accessToken!)
-      if (boardsStore.currentBoard) boardsStore.currentBoard.objects = newConfig.objects
+      if (boardsStore.currentBoard)
+        boardsStore.currentBoard.objects = boardsStore.keepTransient(newConfig.objects)
+      if (shapesAutomap(obj)) void boardsStore.refreshAutoObjects()
       selectObject(obj.id)
       resetDraft()
     } catch (e) {
@@ -661,10 +681,16 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
 
   async function moveObjectToLatLng(id: string, lat: number, lng: number, endpoint: 1 | 2 = 1) {
     const keys = endpoint === 2 ? ({ lat2: lat, lng2: lng } as const) : ({ lat, lng } as const)
+    // A location bundle takes the hosts at its new place; the old ones go now,
+    // so a refresh returning meanwhile cannot bring them back.
+    const moving = boardsStore.currentBoard?.objects.find((o) => o.id === id)
+    const bundle = moving?.bundle_kind === 'location' ? moving : null
+    if (bundle) boardsStore.forgetLiveMembers(bundle)
     try {
       await boardsApi.updateObject(mapName.value, id, keys, auth.accessToken!)
       const obj = boardsStore.currentBoard?.objects.find((o) => o.id === id)
       if (obj) Object.assign(obj, keys)
+      if (bundle) void boardsStore.refreshAutoObjects()
     } catch (e) {
       _reportError(_t('Saving the position failed'), e)
       await onMapChange()
@@ -683,8 +709,12 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
       if (obj) {
         obj.lat = m.lat
         obj.lng = m.lng
+        if (obj.bundle_kind === 'location') boardsStore.forgetLiveMembers(obj)
       }
     }
+    const movedBundle = moves.some(
+      (m) => objects.find((o) => o.id === m.id)?.bundle_kind === 'location'
+    )
     try {
       for (const m of moves) {
         await boardsApi.updateObject(
@@ -694,6 +724,7 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
           auth.accessToken!
         )
       }
+      if (movedBundle) void boardsStore.refreshAutoObjects()
     } catch (e) {
       _reportError(_t('Saving the move failed'), e)
       await onMapChange()
@@ -724,12 +755,15 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
     selectObject(null)
     try {
       await boardsApi.deleteObject(mapName.value, id, auth.accessToken!)
+      const shaping = _shapesAutomap([id])
       if (boardsStore.currentBoard) {
         boardsStore.currentBoard.objects = boardsStore.currentBoard.objects.filter(
           (o) => o.id !== id
         )
         _clearDanglingRefs([id])
       }
+      // A deleted bundle or host hid automap markers that now show again.
+      if (shaping) void boardsStore.refreshAutoObjects()
     } catch (e) {
       _reportError(_t('Deleting failed'), e)
       await onMapChange()
@@ -742,8 +776,9 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
     const src = boardsStore.currentBoard.objects.find((o) => o.id === id)
     if (!src) return
     const newId = `${src.type}_${crypto.randomUUID?.() ?? Math.random().toString(36).slice(2) + Date.now().toString(36)}`
+    const { live_bundle_hosts: _liveHosts, live_object_filter: _liveFilter, ...stored } = src
     const clone: BoardObject = {
-      ...JSON.parse(JSON.stringify(src)),
+      ...JSON.parse(JSON.stringify(stored)),
       id: newId,
       x: _snap(src.x + 30),
       y: _snap(src.y + 30)
@@ -764,7 +799,9 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
     }
     try {
       const newConfig = await boardsApi.addObject(mapName.value, clone, auth.accessToken!)
-      if (boardsStore.currentBoard) boardsStore.currentBoard.objects = newConfig.objects
+      if (boardsStore.currentBoard)
+        boardsStore.currentBoard.objects = boardsStore.keepTransient(newConfig.objects)
+      if (shapesAutomap(clone)) void boardsStore.refreshAutoObjects()
       selectObject(newId)
     } catch (e) {
       _reportError(_t('Duplicating the object failed'), e)

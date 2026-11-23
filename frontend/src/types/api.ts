@@ -399,6 +399,10 @@ export interface BoardObject {
   bundle_kind?: 'static' | 'location' | null
   bundle_hosts?: string[] | null
   bundle_precision?: number | null
+  // Client-only, never saved: a location bundle on an automap board with the
+  // hosts now at its place (see stores/boards.ts withAutoObjects).
+  live_bundle_hosts?: string[] | null
+  live_object_filter?: string | null
   expand_depth?: number
   only_hard_states?: boolean
   recognize_services?: boolean

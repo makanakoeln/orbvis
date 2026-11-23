@@ -350,6 +350,8 @@ function makeDivIcon(obj: BoardObjectType): L.DivIcon {
 function syncMarkers() {
   if (!leafletMap) return
   const bundled = new Set(
+    // Stored members only: the backend already leaves out the automap markers of
+    // hosts that joined a bundle, and stored host objects stay selectable.
     props.config.objects.flatMap((o) => (o.bundle_kind ? (o.bundle_hosts ?? []) : []))
   )
   const objects = props.config.objects.filter(

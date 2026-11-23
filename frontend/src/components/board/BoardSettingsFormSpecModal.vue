@@ -1060,7 +1060,7 @@ async function save() {
     )
     localVersion.value = updated.version ?? localVersion.value
     if (boardsStore.currentBoard?.name === updated.name) {
-      boardsStore.currentBoard = updated
+      boardsStore.adoptBoard(updated)
     }
     initialSnapshot.value = JSON.stringify({
       form: form.value,

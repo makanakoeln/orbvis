@@ -2,6 +2,7 @@ import { computed, ref, watch } from 'vue'
 
 import { connectionsApi } from '@/api/client'
 import type { BoardObject, GroupMember } from '@/types/api'
+import { memberFilter } from '@/utils/bundleMembers'
 
 interface MemberChip {
   label: string
@@ -48,7 +49,10 @@ export function useGroupMembers(options: GroupMembersOptions) {
     [
       () => object()?.type,
       () => object()?.group_name,
-      () => object()?.object_filter,
+      () => {
+        const o = object()
+        return o ? memberFilter(o) : undefined
+      },
       () => object()?.object_types,
       connectionId
     ],
@@ -79,10 +83,11 @@ export function useGroupMembers(options: GroupMembersOptions) {
                 token
               )
         // Stale-response guard.
+        const current = object()
         if (
-          object()?.type === objType &&
-          object()?.group_name === groupName &&
-          object()?.object_filter === objFilter
+          current?.type === objType &&
+          current.group_name === groupName &&
+          memberFilter(current) === objFilter
         ) {
           groupMembers.value = rows
         }

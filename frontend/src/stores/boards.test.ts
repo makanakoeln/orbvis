@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { BoardConfig, BoardRead } from '@/types/api'
+import type { BoardConfig, BoardObject, BoardRead } from '@/types/api'
 
 import { useBoardsStore } from './boards'
 
@@ -9,6 +9,7 @@ const { mockBoardsApi } = vi.hoisted(() => ({
   mockBoardsApi: {
     list: vi.fn(),
     get: vi.fn(),
+    autoObjects: vi.fn(),
     create: vi.fn(),
     delete: vi.fn()
   }
@@ -138,5 +139,143 @@ describe('useBoardsStore', () => {
     // No extra list() round-trip — board is removed in place.
     expect(mockBoardsApi.list).not.toHaveBeenCalled()
     expect(store.boards).toEqual([])
+  })
+})
+
+describe('fetchBoard() on a worldmap with an automap', () => {
+  it('shows a location bundle with the hosts now at its place, once', async () => {
+    const stored = {
+      id: 'bundle_1',
+      type: 'dyngroup' as const,
+      x: 0,
+      y: 0,
+      bundle_kind: 'location' as const,
+      bundle_hosts: ['srv1']
+    }
+    mockBoardsApi.get.mockResolvedValue({
+      ...sampleConfig,
+      view: { type: 'worldmap', auto_source: 'all_hosts' },
+      objects: [stored]
+    })
+    mockBoardsApi.autoObjects.mockResolvedValue([
+      { ...stored, bundle_hosts: ['srv1', 'srv2'] },
+      { id: 'auto:srv3', type: 'host', x: 0, y: 0, host_name: 'srv3' }
+    ])
+    const store = useBoardsStore()
+    await store.fetchBoard('board1')
+    const objects = store.currentBoard?.objects ?? []
+    expect(objects.map((o) => o.id)).toEqual(['bundle_1', 'auto:srv3'])
+    expect(objects[0]?.live_bundle_hosts).toEqual(['srv1', 'srv2'])
+    // The stored members stay as they are.
+    expect(objects[0]?.bundle_hosts).toEqual(['srv1'])
+  })
+})
+
+describe('refreshAutoObjects()', () => {
+  it('brings back the automap after the editor replaced the objects', async () => {
+    const marker = {
+      id: 'auto:srv3',
+      type: 'host',
+      x: 0,
+      y: 0,
+      host_name: 'srv3',
+      url_target: '_blank'
+    } as const
+    mockBoardsApi.autoObjects.mockResolvedValue([marker])
+    const store = useBoardsStore()
+    store.currentBoard = {
+      ...sampleConfig,
+      view: { type: 'worldmap', lat: 0, lng: 0, zoom: 3, auto_source: 'all_hosts' },
+      objects: [
+        marker,
+        { id: 'host_1', type: 'host', x: 0, y: 0, host_name: 'web01', url_target: '_blank' }
+      ]
+    }
+    await store.refreshAutoObjects()
+    expect(store.currentBoard?.objects.map((o) => o.id)).toEqual(['host_1', 'auto:srv3'])
+  })
+})
+
+describe('refreshAutoObjects() edge cases', () => {
+  const marker = {
+    id: 'auto:srv3',
+    type: 'host',
+    x: 0,
+    y: 0,
+    host_name: 'srv3',
+    url_target: '_blank'
+  } as const
+  const bundle: BoardObject = {
+    id: 'bundle_1',
+    type: 'dyngroup',
+    x: 0,
+    y: 0,
+    url_target: '_blank',
+    bundle_kind: 'location',
+    bundle_hosts: ['srv1']
+  }
+
+  function load(objects: BoardObject[]) {
+    const store = useBoardsStore()
+    store.currentBoard = {
+      ...sampleConfig,
+      view: { type: 'worldmap', lat: 0, lng: 0, zoom: 3, auto_source: 'all_hosts' },
+      objects
+    }
+    return store
+  }
+
+  it('keeps the shown objects when the fetch fails', async () => {
+    mockBoardsApi.autoObjects.mockRejectedValue(new Error('livestatus down'))
+    const store = load([marker])
+    await store.refreshAutoObjects()
+    expect(store.currentBoard?.objects.map((o) => o.id)).toEqual(['auto:srv3'])
+  })
+
+  it('does not bring back a bundle deleted while the fetch ran', async () => {
+    mockBoardsApi.autoObjects.mockResolvedValue([{ ...bundle, bundle_hosts: ['srv1', 'srv2'] }])
+    const store = load([])
+    await store.refreshAutoObjects()
+    expect(store.currentBoard?.objects).toEqual([])
+  })
+
+  it('applies only the latest of overlapping refreshes', async () => {
+    let first: (v: BoardObject[]) => void = () => {}
+    mockBoardsApi.autoObjects
+      .mockReturnValueOnce(new Promise<BoardObject[]>((r) => (first = r)))
+      .mockResolvedValueOnce([{ ...bundle, bundle_hosts: ['srv1', 'srv4'] }])
+    const store = load([bundle])
+    const older = store.refreshAutoObjects()
+    await store.refreshAutoObjects()
+    first([{ ...bundle, bundle_hosts: ['srv1', 'srv2'] }])
+    await older
+    expect(store.currentBoard?.objects[0]?.live_bundle_hosts).toEqual(['srv1', 'srv4'])
+  })
+
+  it('drops live members the backend no longer reports', async () => {
+    mockBoardsApi.autoObjects.mockResolvedValue([])
+    const store = load([{ ...bundle, live_bundle_hosts: ['srv1', 'srv2'] }])
+    await store.refreshAutoObjects()
+    expect(store.currentBoard?.objects[0]).not.toHaveProperty('live_bundle_hosts')
+  })
+})
+
+describe('adoptBoard()', () => {
+  it('drops the automap at once when the saved board has none', () => {
+    mockBoardsApi.autoObjects.mockReset()
+    const store = useBoardsStore()
+    const marker: BoardObject = { id: 'auto:srv3', type: 'host', x: 0, y: 0, url_target: '_blank' }
+    store.currentBoard = {
+      ...sampleConfig,
+      view: { type: 'worldmap', lat: 0, lng: 0, zoom: 3, auto_source: 'all_hosts' },
+      objects: [marker]
+    }
+    store.adoptBoard({
+      ...sampleConfig,
+      view: { type: 'worldmap', lat: 0, lng: 0, zoom: 3, auto_source: null },
+      objects: []
+    })
+    expect(store.currentBoard?.objects).toEqual([])
+    expect(mockBoardsApi.autoObjects).not.toHaveBeenCalled()
   })
 })
