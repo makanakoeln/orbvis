@@ -83,3 +83,39 @@ describe('ObjectPropertiesModal – text only', () => {
     expect(fieldLabels(icon, true)).not.toContain('Background')
   })
 })
+
+describe('ObjectPropertiesModal – geo bundle', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  const bundle: BoardObject = {
+    id: 'dyngroup_1',
+    type: 'dyngroup',
+    x: 0,
+    y: 0,
+    lat: 1,
+    lng: 2,
+    object_types: 'host',
+    object_filter: 'Filter: name = srv1\nFilter: name = srv2\nOr: 2\n',
+    bundle_kind: 'location',
+    bundle_hosts: ['srv1', 'srv2'],
+    label: { show: true, x: 0, y: 0, size: 11, color: '#ffffff', background: 'transparent' },
+    url_target: '_blank'
+  }
+
+  it('lists the members instead of an editable filter and saves no filter', async () => {
+    const wrapper = shallowMount(ObjectPropertiesModal, {
+      props: { object: bundle, connectionId: 'c1' },
+      global: { renderStubDefaultSlot: true }
+    })
+    await flushPromises()
+    expect(wrapper.find('textarea.orb-props__code-input').exists()).toBe(false)
+    expect(wrapper.text()).toContain('srv1, srv2')
+    expect(wrapper.text()).toContain('Hosts placed at this location join automatically.')
+
+    await (wrapper.vm as unknown as { save: () => Promise<void> }).save()
+    const saved = wrapper.emitted('save')?.[0]?.[0] as Record<string, unknown>
+    expect(saved).toBeDefined()
+    expect(saved).not.toHaveProperty('object_filter')
+    expect(saved).not.toHaveProperty('object_types')
+  })
+})

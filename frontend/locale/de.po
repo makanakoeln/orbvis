@@ -2701,3 +2701,12 @@ msgstr "Rahmen nach Zustand"
 
 msgid "Background by state"
 msgstr "Hintergrund nach Zustand"
+
+msgid "Bundled hosts"
+msgstr "Gebündelte Hosts"
+
+msgid "To change the hosts, unbundle and bundle them again."
+msgstr "Um die Hosts zu ändern, das Bündel auflösen und neu bündeln."
+
+msgid "Hosts placed at this location join automatically."
+msgstr "Hosts an diesem Standort kommen automatisch hinzu."

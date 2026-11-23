@@ -180,6 +180,13 @@ def normalize_object_filter(value: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def bundle_filter(hosts: list[str]) -> str:
+    """The Livestatus filter matching exactly the hosts of a geo bundle."""
+    safe = [h for h in hosts if "\n" not in h]
+    lines = "".join(f"Filter: name = {h}\n" for h in safe)
+    return lines + (f"Or: {len(safe)}\n" if len(safe) > 1 else "")
+
+
 class AggregationInfo(BaseModel):
     """Discovery payload for a Checkmk BI aggregation (used by the editor autocomplete)."""
 
@@ -525,6 +532,15 @@ class BoardObject(BaseModel):
         # left half placed.
         if (self.lat is None) != (self.lng is None):
             self.lat = self.lng = None
+        return self
+
+    @model_validator(mode="after")
+    def _bundle_shows_its_members(self) -> BoardObject:
+        # The member list is what a bundle hides and lists, so its state query
+        # follows from it and cannot be edited apart from it.
+        if self.bundle_kind is not None and self.bundle_hosts:
+            self.object_types = "host"
+            self.object_filter = normalize_object_filter(bundle_filter(self.bundle_hosts))
         return self
 
     line_color: str | None = None

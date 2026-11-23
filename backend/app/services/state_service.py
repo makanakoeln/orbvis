@@ -29,6 +29,7 @@ from app.schemas.board import (
     ObjectType,
     RadarView,
     WorldmapView,
+    bundle_filter,
 )
 from app.schemas.presentation import DataElement, PresentationView, ShapeElement
 from app.schemas.state import (
@@ -242,12 +243,6 @@ async def _execute_board_states(
 _AUTO_PREFIX = "auto:"
 
 
-def _names_or_filter(names: list[str]) -> str:
-    safe = [n for n in names if "\n" not in n]
-    lines = "".join(f"Filter: name = {n}\n" for n in safe)
-    return lines + (f"Or: {len(safe)}\n" if len(safe) > 1 else "")
-
-
 async def inflate_auto_objects(cfg: BoardConfig, connection: ConnectionBase) -> list[BoardObject]:
     """Resolve a worldmap's automap hosts and geo "bundles".
 
@@ -297,7 +292,7 @@ async def inflate_auto_objects(cfg: BoardConfig, connection: ConnectionBase) -> 
                 o.model_copy(
                     update={
                         "bundle_hosts": members,
-                        "object_filter": _names_or_filter(members) if members else o.object_filter,
+                        "object_filter": bundle_filter(members) if members else o.object_filter,
                     }
                 )
             )

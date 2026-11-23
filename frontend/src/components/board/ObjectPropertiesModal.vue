@@ -116,7 +116,20 @@
                   />
                 </div>
               </template>
-              <template v-if="object.type === 'dyngroup'">
+              <template v-if="object.type === 'dyngroup' && isBundle">
+                <div class="field-row">
+                  <label class="field-label">{{ _t('Bundled hosts') }}</label>
+                  <span class="orb-props__grow">{{ (object.bundle_hosts ?? []).join(', ') }}</span>
+                </div>
+                <p class="orb-props__note">
+                  {{
+                    object.bundle_kind === 'location'
+                      ? _t('Hosts placed at this location join automatically.')
+                      : _t('To change the hosts, unbundle and bundle them again.')
+                  }}
+                </p>
+              </template>
+              <template v-else-if="object.type === 'dyngroup'">
                 <div class="field-row">
                   <label class="field-label">Object type</label>
                   <select v-model="form.object_types" class="orb-field orb-props__grow">
@@ -1143,6 +1156,12 @@ const emit = defineEmits<{
 }>()
 useEscapeClose(() => emit('close'))
 
+// A bundle's state query follows from its members (the backend derives it), so
+// the filter is not offered for editing.
+const isBundle = computed(
+  () => !!props.object.bundle_kind && (props.object.bundle_hosts?.length ?? 0) > 0
+)
+
 // Auto-derived Checkmk URL for the current object (used as placeholder / hint in the URL field)
 const autoUrl = computed((): string | null => {
   const opts = { site: props.state?.site_id ?? null }
@@ -1529,7 +1548,7 @@ async function save() {
       updates.aggregation_id = form.aggregation_id || null
       updates.expand_depth = form.expand_depth ?? 0
     }
-    if (props.object.type === 'dyngroup') {
+    if (props.object.type === 'dyngroup' && !isBundle.value) {
       updates.object_types = form.object_types
       updates.object_filter = form.object_filter || null
     }

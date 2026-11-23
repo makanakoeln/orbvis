@@ -281,3 +281,71 @@ async def test_delete_object_not_found(client, admin_token, tmp_path, monkeypatc
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Geo bundles: the member list decides what the bundle shows
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["static", "location"])
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"object_filter": "Filter: name = other\n"},
+        {"object_types": "service"},
+        {"object_filter": None},
+    ],
+)
+async def test_a_bundle_shows_its_members_whatever_the_edit(
+    client, admin_token, tmp_path, monkeypatch, kind, edit
+):
+    _patch(monkeypatch, tmp_path)
+    await _create_board(client, admin_token)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    await client.post(
+        "/api/v1/boards/testboard/objects",
+        json={
+            "id": "bundle_1",
+            "type": "dyngroup",
+            "object_types": "host",
+            "object_filter": "Filter: name = srv1\nFilter: name = srv2\nOr: 2\n",
+            "bundle_kind": kind,
+            "bundle_hosts": ["srv1", "srv2"],
+            "lat": 1.0,
+            "lng": 2.0,
+        },
+        headers=headers,
+    )
+    response = await client.put(
+        "/api/v1/boards/testboard/objects/bundle_1", json=edit, headers=headers
+    )
+    assert response.status_code == 200
+    bundle = response.json()
+    assert bundle["object_types"] == "host"
+    assert bundle["object_filter"] == "Filter: name = srv1\nFilter: name = srv2\nOr: 2\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hosts", [["srv1", ""], ["a\nGET hosts"], ["a\rb"]])
+async def test_a_bundle_refuses_members_no_filter_can_name(
+    client, admin_token, tmp_path, monkeypatch, hosts
+):
+    _patch(monkeypatch, tmp_path)
+    await _create_board(client, admin_token)
+    response = await client.post(
+        "/api/v1/boards/testboard/objects",
+        json={
+            "id": "bundle_1",
+            "type": "dyngroup",
+            "object_types": "host",
+            "object_filter": "Filter: name = srv1\n",
+            "bundle_kind": "static",
+            "bundle_hosts": hosts,
+            "lat": 1.0,
+            "lng": 2.0,
+        },
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert response.status_code in (400, 422)
