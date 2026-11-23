@@ -1,4 +1,5 @@
 import {
+  type NavigationFailure,
   type RouteLocationNormalized,
   type RouteLocationRaw,
   createRouter,
@@ -93,6 +94,16 @@ const router = createRouter({
   ]
 })
 
+/** Where a login may send back to: a page of this app, not the login. */
+export function safeRedirect(value: unknown): string | null {
+  return typeof value === 'string' &&
+    value.startsWith('/') &&
+    !value.startsWith('//') &&
+    !value.startsWith('/login')
+    ? value
+    : null
+}
+
 export async function authGuard(
   to: RouteLocationNormalized
 ): Promise<RouteLocationRaw | undefined> {
@@ -108,7 +119,7 @@ export async function authGuard(
   }
 
   if (to.meta.requiresAuth && !auth.isAuthenticated) {
-    return { name: 'login', query: { redirect: to.fullPath } }
+    return loginFor(to)
   }
   if (to.meta.requiresAdmin && !auth.isAdmin) {
     return { name: 'home' }
@@ -120,11 +131,41 @@ export async function authGuard(
     return { name: 'change-password' }
   }
   if (to.name === 'login' && auth.isAuthenticated) {
-    return { name: 'home' }
+    // Signed in on the way (a Checkmk session): go where the login was for.
+    const redirect = safeRedirect(to.query.redirect)
+    return redirect ? { path: redirect } : { name: 'home' }
   }
   return undefined
 }
 
+export function loginFor(to: RouteLocationNormalized): RouteLocationRaw {
+  return { name: 'login', query: { redirect: to.fullPath } }
+}
+
+// While a navigation is under way the current route is still the one being
+// left, so a session that ends meanwhile is sent to the login once it lands.
+let pendingTo: RouteLocationNormalized | null = null
+
+export function navigationPending(): boolean {
+  return pendingTo !== null
+}
+
+export function navigationStarts(to: RouteLocationNormalized) {
+  pendingTo = to
+}
+
+export function navigationLanded(to: RouteLocationNormalized, failure?: NavigationFailure | void) {
+  if (to === pendingTo) pendingTo = null
+  if (!failure && to.meta.requiresAuth && !useAuthStore().isAuthenticated) {
+    void router.replace(loginFor(to))
+  }
+}
+
+router.beforeEach(navigationStarts)
 router.beforeEach(authGuard)
+router.afterEach((to, _from, failure) => navigationLanded(to, failure))
+router.onError(() => {
+  pendingTo = null
+})
 
 export default router

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { TokenResponse, UserRead } from '@/types/api'
 
-const { mockPush, mockAuthApi, ApiError } = vi.hoisted(() => {
+const { mockPush, mockReplace, mockRoute, mockPending, mockAuthApi, ApiError } = vi.hoisted(() => {
   class ApiError extends Error {
     constructor(
       public status: number,
@@ -16,6 +16,11 @@ const { mockPush, mockAuthApi, ApiError } = vi.hoisted(() => {
   }
   return {
     mockPush: vi.fn(),
+    mockReplace: vi.fn(),
+    mockPending: { value: false },
+    mockRoute: {
+      value: { query: {}, meta: {} as Record<string, unknown>, fullPath: '/' }
+    },
     mockAuthApi: {
       login: vi.fn(),
       logout: vi.fn(),
@@ -39,8 +44,12 @@ vi.mock('@/api/client', () => ({
 vi.mock('@/router', () => ({
   default: {
     push: mockPush,
-    currentRoute: { value: { query: {} } }
-  }
+    replace: mockReplace,
+    currentRoute: mockRoute
+  },
+  navigationPending: () => mockPending.value,
+  loginFor: (to: { fullPath: string }) => ({ name: 'login', query: { redirect: to.fullPath } }),
+  safeRedirect: (v: unknown) => (typeof v === 'string' && v.startsWith('/') ? v : null)
 }))
 
 vi.mock('@/i18n', () => ({
@@ -78,6 +87,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   sessionStorage.clear()
   mockAuthApi.sso.mockRejectedValue(new Error('no sso'))
+  mockRoute.value = { query: {}, meta: {}, fullPath: '/' }
+  mockPending.value = false
 })
 
 describe('useAuthStore', () => {
@@ -230,9 +241,9 @@ describe('useAuthStore', () => {
     expect(ok).toBe(false)
   })
 
-  it('refreshAccessToken() clears auth and returns false on error', async () => {
+  it('refreshAccessToken() clears auth and returns false when refused', async () => {
     const { useAuthStore } = await import('./auth')
-    mockAuthApi.refresh.mockRejectedValue(new Error('Token expired'))
+    mockAuthApi.refresh.mockRejectedValue(new ApiError(401, 'Token expired'))
 
     const store = useAuthStore()
     store.refreshToken = 'expired-refresh'
@@ -324,5 +335,84 @@ describe('useAuthStore', () => {
 
       expect(assignMock).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('useAuthStore when a refresh is refused', () => {
+  const originalLocation = window.location
+
+  beforeEach(() => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/heute/orbvis/', search: '', hash: '#/boards/b1' }
+    })
+    mockAuthApi.refresh.mockRejectedValue(new ApiError(401, 'HTTP 401'))
+    mockRoute.value = { query: {}, meta: { requiresAuth: true }, fullPath: '/boards/b1' }
+  })
+
+  afterEach(() => {
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+  })
+
+  async function signedIn(sso: boolean) {
+    const { useAuthStore } = await import('./auth')
+    const store = useAuthStore()
+    store.accessToken = 'old-access'
+    store.refreshToken = 'old-refresh'
+    store.user = sampleUser
+    store.ssoActive = sso
+    return store
+  }
+
+  it('signs an SSO session in anew with the Checkmk session', async () => {
+    mockAuthApi.sso.mockResolvedValue({ ...sampleTokens, access_token: 'fresh-access' })
+    mockAuthApi.me.mockResolvedValue(sampleUser)
+    const store = await signedIn(true)
+    expect(await store.refreshAccessToken()).toBe(true)
+    expect(store.accessToken).toBe('fresh-access')
+    expect(mockReplace).not.toHaveBeenCalled()
+  })
+
+  it('never turns a password session into the Checkmk session', async () => {
+    mockAuthApi.sso.mockResolvedValue(sampleTokens)
+    const store = await signedIn(false)
+    expect(await store.refreshAccessToken()).toBe(false)
+    expect(mockAuthApi.sso).not.toHaveBeenCalled()
+    expect(store.accessToken).toBeNull()
+  })
+
+  it('sends an open board to the login and back to it', async () => {
+    const store = await signedIn(true)
+    expect(await store.refreshAccessToken()).toBe(false)
+    expect(mockReplace).toHaveBeenCalledWith({
+      name: 'login',
+      query: { redirect: '/boards/b1' }
+    })
+  })
+
+  it('does not hand the page to another Checkmk user', async () => {
+    mockAuthApi.sso.mockResolvedValue({ ...sampleTokens, access_token: 'other-access' })
+    mockAuthApi.me.mockResolvedValue({ ...sampleUser, name: 'someone-else' })
+    const store = await signedIn(true)
+    expect(await store.refreshAccessToken()).toBe(false)
+    expect(store.accessToken).toBeNull()
+    expect(mockReplace).toHaveBeenCalled()
+  })
+
+  it('keeps the session when the server is only out of reach', async () => {
+    mockAuthApi.refresh.mockRejectedValue(new TypeError('Failed to fetch'))
+    const store = await signedIn(true)
+    expect(await store.refreshAccessToken()).toBe(false)
+    expect(store.accessToken).toBe('old-access')
+    expect(mockAuthApi.sso).not.toHaveBeenCalled()
+    expect(mockReplace).not.toHaveBeenCalled()
+  })
+
+  it('leaves the login to a navigation under way', async () => {
+    mockPending.value = true
+    const store = await signedIn(false)
+    expect(await store.refreshAccessToken()).toBe(false)
+    expect(store.accessToken).toBeNull()
+    expect(mockReplace).not.toHaveBeenCalled()
   })
 })

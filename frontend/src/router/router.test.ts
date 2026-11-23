@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RouteLocationNormalized } from 'vue-router'
 
-import { authGuard } from './index'
+import router, {
+  authGuard,
+  navigationLanded,
+  navigationPending,
+  navigationStarts,
+  safeRedirect
+} from './index'
 
 const { mockAuthState } = vi.hoisted(() => ({
   mockAuthState: {
@@ -144,6 +150,12 @@ describe('router guards', () => {
     expect(result).toBeUndefined()
   })
 
+  it('sends users signed in on the way to the login back where it was for', async () => {
+    mockAuthState.isAuthenticated = true
+    const result = await authGuard(makeRoute({ name: 'login', query: { redirect: '/boards/foo' } }))
+    expect(result).toEqual({ path: '/boards/foo' })
+  })
+
   it('sends authenticated users away from /login to home', async () => {
     mockAuthState.isAuthenticated = true
     const result = await authGuard(
@@ -168,5 +180,46 @@ describe('router guards', () => {
     mockAuthState.isAuthenticated = true
     await authGuard(makeRoute({ path: '/', fullPath: '/', meta: { requiresAuth: true } }))
     expect(mockAuthState.fetchCurrentUser).not.toHaveBeenCalled()
+  })
+})
+
+describe('safeRedirect', () => {
+  it.each([
+    ['/boards/foo', '/boards/foo'],
+    ['//evil.example', null],
+    ['/login?redirect=/x', null],
+    ['https://evil.example', null],
+    [['/a', '/b'], null],
+    [undefined, null]
+  ])('%s -> %s', (value, expected) => {
+    expect(safeRedirect(value)).toBe(expected)
+  })
+})
+
+describe('a session that ends during a navigation', () => {
+  it('is sent to the login for the page the navigation landed on', () => {
+    const replace = vi.spyOn(router, 'replace').mockResolvedValue(undefined)
+    const to = makeRoute({ fullPath: '/boards/b', meta: { requiresAuth: true } })
+    navigationStarts(to)
+    expect(navigationPending()).toBe(true)
+    navigationLanded(to)
+    expect(navigationPending()).toBe(false)
+    expect(replace).toHaveBeenCalledWith({ name: 'login', query: { redirect: '/boards/b' } })
+    replace.mockRestore()
+  })
+
+  it('stays pending while a newer navigation is under way', () => {
+    const replace = vi.spyOn(router, 'replace').mockResolvedValue(undefined)
+    mockAuthState.isAuthenticated = true
+    const first = makeRoute({ fullPath: '/boards/a', meta: { requiresAuth: true } })
+    const second = makeRoute({ fullPath: '/boards/b', meta: { requiresAuth: true } })
+    navigationStarts(first)
+    navigationStarts(second)
+    navigationLanded(first)
+    expect(navigationPending()).toBe(true)
+    navigationLanded(second)
+    expect(navigationPending()).toBe(false)
+    expect(replace).not.toHaveBeenCalled()
+    replace.mockRestore()
   })
 })

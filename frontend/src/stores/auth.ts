@@ -4,7 +4,7 @@ import type { RouteLocationRaw } from 'vue-router'
 
 import { ACCESS_TOKEN_KEY, ApiError, authApi } from '@/api/client'
 import { setLanguage } from '@/i18n'
-import router from '@/router'
+import router, { loginFor, navigationPending, safeRedirect } from '@/router'
 import { useSettingsStore } from '@/stores/settings'
 import type { UserRead } from '@/types/api'
 
@@ -202,9 +202,8 @@ export const useAuthStore = defineStore('auth', () => {
       await fetchCurrentUser()
       // query params can be string[] (?redirect=a&redirect=b) — only honor a
       // plain single value, anything else lands on home.
-      const redirect = router.currentRoute.value.query.redirect
-      const target: RouteLocationRaw =
-        typeof redirect === 'string' && redirect ? { path: redirect } : { name: 'home' }
+      const redirect = safeRedirect(router.currentRoute.value.query.redirect)
+      const target: RouteLocationRaw = redirect ? { path: redirect } : { name: 'home' }
       router.push(target)
     } catch (e: unknown) {
       // Communicated via `error` (LoginView renders it) — re-throwing would
@@ -249,16 +248,50 @@ export const useAuthStore = defineStore('auth', () => {
   async function _refresh(): Promise<boolean> {
     if (!refreshToken.value) return false
     try {
-      const tokens = await authApi.refresh(refreshToken.value)
-      accessToken.value = tokens.access_token
-      refreshToken.value = tokens.refresh_token
-      sessionStorage.setItem(ACCESS_TOKEN_KEY, tokens.access_token)
-      sessionStorage.setItem(REFRESH_TOKEN_KEY, tokens.refresh_token)
+      _keepTokens(await authApi.refresh(refreshToken.value))
       return true
-    } catch {
+    } catch (e: unknown) {
+      // Not refused, just not reached (a restart): keep the session for the
+      // caller's next try.
+      if (!(e instanceof ApiError && (e.status === 401 || e.status === 403))) return false
+      // A token can end while the Checkmk session behind it stands (an update
+      // that changed the token): an SSO session just signs in anew. A password
+      // session must not, or it would turn into whoever holds the browser's
+      // Checkmk session.
+      if (ssoActive.value && isCheckmkDeployment.value && (await _renewViaSso())) return true
       clearAuth()
+      _toLogin()
       return false
     }
+  }
+
+  function _keepTokens(tokens: { access_token: string; refresh_token: string }) {
+    accessToken.value = tokens.access_token
+    refreshToken.value = tokens.refresh_token
+    sessionStorage.setItem(ACCESS_TOKEN_KEY, tokens.access_token)
+    sessionStorage.setItem(REFRESH_TOKEN_KEY, tokens.refresh_token)
+  }
+
+  async function _renewViaSso(): Promise<boolean> {
+    try {
+      const tokens = await authApi.sso()
+      // The Checkmk session may be another user's by now: that one starts
+      // over at the login instead of inheriting this user's page and rights.
+      const me = await authApi.me(tokens.access_token)
+      if (user.value && me.name !== user.value.name) return false
+      _keepTokens(tokens)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  // An open board must not stay on an error once the session is gone: send
+  // the viewer to the login, and back to the board after it.
+  function _toLogin() {
+    if (navigationPending()) return
+    const current = router.currentRoute.value
+    if (current.meta.requiresAuth) void router.replace(loginFor(current))
   }
 
   function clearAuth() {
