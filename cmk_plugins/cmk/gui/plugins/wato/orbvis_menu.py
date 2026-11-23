@@ -270,7 +270,7 @@ except ImportError:
     except ImportError:
         try:
             # Checkmk 2.6+
-            from cmk.gui.i18n import _
+            from cmk.gui.i18n import _, _l
             from cmk.gui.main_menu import main_menu_registry
             from cmk.gui.main_menu_types import MainMenuItem
             from cmk.gui.utils.roles import UserPermissions
@@ -344,6 +344,12 @@ except ImportError:
                     )
                 ]
 
+            # Pass the hint wherever MainMenuItem has the field; newer builds require it.
+            _hint_kwargs: dict[str, object] = (
+                {"hint": _l("Boards of hosts, services and their states")}
+                if "hint" in getattr(MainMenuItem, "__dataclass_fields__", {})
+                else {}
+            )
             try:
                 main_menu_registry.register(
                     MainMenuItem(
@@ -352,6 +358,7 @@ except ImportError:
                         sort_index=16,
                         shortcut=NavItemShortcut(key="o", alt=True),
                         get_topics=_orbvis_topics_26,
+                        **_hint_kwargs,
                     )
                 )
             except Exception:

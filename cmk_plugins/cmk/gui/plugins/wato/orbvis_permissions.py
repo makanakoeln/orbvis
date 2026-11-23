@@ -8,7 +8,6 @@ import pathlib
 try:
     from cmk.gui.i18n import _, _l
     from cmk.gui.permissions import (
-        declare_dynamic_permissions,
         declare_permission,
         declare_permission_section,
         permission_registry,
@@ -48,18 +47,14 @@ try:
         ["admin"],
     )
 
-    _declared_board_perms: set[str] = set()
+    def _board_permissions() -> dict[str, tuple[str, str, list[str]]]:
+        """Per-board view/edit permissions by name: (title, description, default roles).
 
-    def _declare_board_permissions() -> None:
-        """Declare per-board view/edit permissions dynamically at load time."""
-        # Unregister only previously declared per-board permissions so deleted
-        # boards disappear from the WATO roles UI without an Apache restart.
-        for key in _declared_board_perms:
-            permission_registry.unregister(key)
-        _declared_board_perms.clear()
-
+        A board name given twice keeps its last file, as re-declaring did.
+        """
+        result: dict[str, tuple[str, str, list[str]]] = {}
         if not _BOARDS_DIR.is_dir():
-            return
+            return result
         for p in sorted(_BOARDS_DIR.glob("*.json")):
             if p.stem.startswith("demo-") or p.stem == "demo":
                 continue
@@ -70,22 +65,61 @@ try:
             except Exception:
                 name = p.stem
                 alias = p.stem
-            declare_permission(
-                f"orbvis.view_{name}",
+            result[f"view_{name}"] = (
                 f"OrbVis: View board '{alias}'",
                 f"Grants read access to the OrbVis board '{alias}'.",
                 ["admin", "user"],
             )
-            declare_permission(
-                f"orbvis.edit_{name}",
+            result[f"edit_{name}"] = (
                 f"OrbVis: Edit board '{alias}'",
                 f"Grants write access to the OrbVis board '{alias}'.",
                 ["admin"],
             )
-            _declared_board_perms.add(f"orbvis.view_{name}")
-            _declared_board_perms.add(f"orbvis.edit_{name}")
+        return result
 
-    declare_dynamic_permissions(_declare_board_permissions)
+    try:
+        from cmk.gui.permissions import declare_dynamic_permissions
+
+        _HAS_DECLARE_DYNAMIC = True
+    except ImportError:
+        _HAS_DECLARE_DYNAMIC = False
+
+    if _HAS_DECLARE_DYNAMIC:
+        _declared_board_perms: set[str] = set()
+
+        def _declare_board_permissions() -> None:
+            # Unregister only previously declared per-board permissions so deleted
+            # boards disappear from the WATO roles UI without an Apache restart.
+            for key in _declared_board_perms:
+                permission_registry.unregister(key)
+            _declared_board_perms.clear()
+            for name, (title, description, defaults) in _board_permissions().items():
+                declare_permission(f"orbvis.{name}", title, description, defaults)
+                _declared_board_perms.add(f"orbvis.{name}")
+
+        declare_dynamic_permissions(_declare_board_permissions)
+    else:
+        # Newer builds ask a provider for the permissions instead.
+        from cmk.gui.permissions import (
+            Permission,
+            dynamic_permission_registry,
+            permission_section_registry,
+        )
+
+        def _provide_board_permissions() -> list[Permission]:
+            section = permission_section_registry["orbvis"]
+            return [
+                Permission(
+                    section=section,
+                    name=name,
+                    title=title,
+                    description=description,
+                    defaults=defaults,
+                )
+                for name, (title, description, defaults) in _board_permissions().items()
+            ]
+
+        dynamic_permission_registry.register("orbvis", _provide_board_permissions)
 
 except Exception:
     pass
