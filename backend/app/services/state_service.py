@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
+import math
 import time
 from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
@@ -242,14 +243,64 @@ async def _execute_board_states(
 
 _AUTO_PREFIX = "auto:"
 
+_EARTH_RADIUS_M = 6_371_000.0
+# One degree of latitude on the same sphere the distance is measured on.
+_M_PER_DEGREE = 2 * math.pi * _EARTH_RADIUS_M / 360
+
+
+def bundle_radius_m(precision: int | None) -> float:
+    """How far a host may sit from a location bundle and still join it.
+
+    ``bundle_precision`` keeps its meaning of decimal places: p places of a
+    degree is about 111 km * 10**-p, used as a real radius instead of a
+    rounding grid, so hosts on either side of a grid line still match.
+    """
+    return _M_PER_DEGREE * 10.0 ** -(precision if precision is not None else 5)
+
+
+def _distance_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _match_location_bundles(
+    bundles: list[BoardObject], geo_hosts: list[GeoHost], bundled: set[str]
+) -> dict[str, set[str]]:
+    """Geo hosts per location bundle id. A host within reach of several
+    bundles joins only the nearest, and a host already stored in a bundle
+    joins no other, so its state is not counted twice."""
+    joined: dict[str, set[str]] = {b.id: set() for b in bundles}
+    reach = [
+        (b.id, b.lat, b.lng, bundle_radius_m(b.bundle_precision))
+        for b in bundles
+        if b.lat is not None and b.lng is not None
+    ]
+    for h in geo_hosts:
+        if h["name"] in bundled:
+            continue
+        best: tuple[float, str] | None = None
+        for bid, lat, lng, radius in reach:
+            # Cheap reject before the trigonometry: latitude alone is too far.
+            if abs(h["lat"] - lat) * _M_PER_DEGREE > radius:
+                continue
+            d = _distance_m(h["lat"], h["lng"], lat, lng)
+            if d <= radius and (best is None or d < best[0]):
+                best = (d, bid)
+        if best is not None:
+            joined[best[1]].add(h["name"])
+    return joined
+
 
 async def inflate_auto_objects(cfg: BoardConfig, connection: ConnectionBase) -> list[BoardObject]:
     """Resolve a worldmap's automap hosts and geo "bundles".
 
     ``auto_source`` appends every geo host as a transient marker (persisted
-    objects win on name clash). Location bundles additionally re-match hosts at
-    their coordinate so new hosts there auto-join; both bundle kinds suppress
-    their members' individual markers.
+    objects win on name clash). Location bundles additionally take the geo
+    hosts within their radius (``bundle_precision``), each host joining only
+    the nearest bundle and none if it is stored in a bundle already; both
+    bundle kinds suppress their members' individual markers.
     """
     view = cfg.view
     if not isinstance(view, WorldmapView):
@@ -276,17 +327,18 @@ async def inflate_auto_objects(cfg: BoardConfig, connection: ConnectionBase) -> 
         if o.bundle_kind and o.bundle_hosts:
             existing_host_names.update(o.bundle_hosts)
 
+    located = [
+        o
+        for o in cfg.objects
+        if o.bundle_kind == "location" and o.lat is not None and o.lng is not None
+    ]
+    bundled = {h for o in cfg.objects if o.bundle_kind for h in o.bundle_hosts or []}
+    joined = _match_location_bundles(located, geo_hosts, bundled)
+
     inflated: list[BoardObject] = []
     for o in cfg.objects:
-        if o.bundle_kind == "location" and o.lat is not None and o.lng is not None:
-            prec = o.bundle_precision if o.bundle_precision is not None else 5
-            at_coord = [
-                h["name"]
-                for h in geo_hosts
-                if round(h["lat"], prec) == round(o.lat, prec)
-                and round(h["lng"], prec) == round(o.lng, prec)
-            ]
-            members = sorted(set(at_coord) | set(o.bundle_hosts or []))
+        if o.id in joined:
+            members = sorted(joined[o.id] | set(o.bundle_hosts or []))
             existing_host_names.update(members)
             inflated.append(
                 o.model_copy(

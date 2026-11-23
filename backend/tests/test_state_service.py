@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.connections.base import UNSCOPED
-from app.schemas.board import BoardConfig, BoardObject, RadarView, StaticView
+from app.schemas.board import BoardConfig, BoardObject, RadarView, StaticView, WorldmapView
 from app.schemas.presentation import DataElement, PresentationView, ShapeElement
 from app.schemas.state import FolderTreeNode, ObjectState
 from app.services import state_service
@@ -1372,3 +1372,64 @@ async def test_radar_filter_query_error_marks_connection_not_ok(mock_connection,
 
     assert result.states == []
     assert result.connection_ok is False
+
+
+def _location(bid: str, lat: float, lng: float, precision: int | None = None, hosts=None):
+    return BoardObject(
+        id=bid,
+        type="dyngroup",
+        bundle_kind="location",
+        bundle_hosts=hosts,
+        bundle_precision=precision,
+        lat=lat,
+        lng=lng,
+    )
+
+
+async def _members(mock_connection, bundles, hosts) -> dict[str, list[str]]:
+    mock_connection.get_hosts_with_geo = AsyncMock(
+        return_value=[{"name": n, "alias": n, "lat": lat, "lng": lng} for n, lat, lng in hosts]
+    )
+    cfg = BoardConfig(
+        name="geo",
+        alias="Geo",
+        connection_id="mock",
+        view=WorldmapView(auto_source="all_hosts"),
+        objects=bundles,
+    )
+    inflated = await state_service.inflate_auto_objects(cfg, mock_connection)
+    return {o.id: o.bundle_hosts or [] for o in inflated if o.bundle_kind}
+
+
+@pytest.mark.asyncio
+async def test_a_location_bundle_matches_by_distance_not_by_rounding(mock_connection):
+    # 48.1449 and 48.149 round to different cells at 2 places, yet are ~460 m apart.
+    members = await _members(
+        mock_connection,
+        [_location("b1", 48.149, 11.5, precision=2)],
+        [("near", 48.1449, 11.5), ("far", 48.17, 11.5)],
+    )
+    assert members == {"b1": ["near"]}
+
+
+@pytest.mark.asyncio
+async def test_a_location_bundle_by_default_takes_only_its_own_spot(mock_connection):
+    members = await _members(
+        mock_connection,
+        [_location("b1", 48.1, 11.5)],
+        [("here", 48.1, 11.5), ("next_door", 48.10002, 11.5)],
+    )
+    assert members == {"b1": ["here"]}
+
+
+@pytest.mark.asyncio
+async def test_a_host_within_reach_of_two_bundles_joins_the_nearest(mock_connection):
+    members = await _members(
+        mock_connection,
+        [
+            _location("west", 48.1, 11.5, precision=1, hosts=["pinned"]),
+            _location("east", 48.1, 11.6, precision=1),
+        ],
+        [("pinned", 48.1, 11.59), ("closer_east", 48.1, 11.58), ("closer_west", 48.1, 11.52)],
+    )
+    assert members == {"west": ["closer_west", "pinned"], "east": ["closer_east"]}

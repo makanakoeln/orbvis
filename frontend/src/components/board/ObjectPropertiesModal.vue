@@ -121,6 +121,20 @@
                   <label class="field-label">{{ _t('Bundled hosts') }}</label>
                   <span class="orb-props__grow">{{ bundleHosts(object).join(', ') }}</span>
                 </div>
+                <div v-if="object.bundle_kind === 'location'" class="field-row">
+                  <label class="field-label" for="orb-props-bundle-precision">{{
+                    _t('Match hosts within')
+                  }}</label>
+                  <select
+                    id="orb-props-bundle-precision"
+                    v-model.number="form.bundle_precision"
+                    class="orb-field orb-props__grow"
+                  >
+                    <option v-for="p in precisionOptions" :key="p.digits" :value="p.digits">
+                      {{ p.label }}
+                    </option>
+                  </select>
+                </div>
                 <p class="orb-props__note">
                   {{
                     object.bundle_kind === 'location'
@@ -1157,6 +1171,31 @@ const emit = defineEmits<{
 }>()
 useEscapeClose(() => emit('close'))
 
+// How far hosts may sit from a location bundle and still join it, stored as
+// decimal places of a degree (backend default 5, about 1 m). Offered as rough
+// distances rather than digits.
+const DEFAULT_BUNDLE_PRECISION = 5
+const BUNDLE_PRECISIONS = [
+  { digits: 5, label: _t('The same spot') },
+  { digits: 4, label: _t('About 10 m') },
+  { digits: 3, label: _t('About 100 m') },
+  { digits: 2, label: _t('About 1 km') },
+  { digits: 1, label: _t('About 10 km') }
+]
+const storedPrecision = computed(() => props.object.bundle_precision ?? DEFAULT_BUNDLE_PRECISION)
+// A value set through the API or an import is still shown as it is.
+const precisionOptions = computed(() =>
+  BUNDLE_PRECISIONS.some((p) => p.digits === storedPrecision.value)
+    ? BUNDLE_PRECISIONS
+    : [
+        ...BUNDLE_PRECISIONS,
+        {
+          digits: storedPrecision.value,
+          label: _t('%{n} decimal places', { n: storedPrecision.value })
+        }
+      ]
+)
+
 // A bundle's state query follows from its members (the backend derives it), so
 // the filter is not offered for editing.
 const isBundle = computed(
@@ -1260,6 +1299,7 @@ const form = reactive({
   aggregation_id: '',
   object_types: 'host' as 'host' | 'service',
   object_filter: '',
+  bundle_precision: DEFAULT_BUNDLE_PRECISION,
   expand_depth: 0,
   line_style: null as string | null,
   line_color: null as string | null,
@@ -1392,6 +1432,7 @@ watch(
     form.aggregation_id = obj.aggregation_id ?? ''
     form.object_types = obj.object_types ?? 'host'
     form.object_filter = obj.object_filter ?? ''
+    form.bundle_precision = obj.bundle_precision ?? DEFAULT_BUNDLE_PRECISION
     form.expand_depth = obj.expand_depth ?? 0
     form.line_style = obj.line_style ?? null
     form.line_color = obj.line_color ?? null
@@ -1553,6 +1594,13 @@ async function save() {
       updates.object_types = form.object_types
       updates.object_filter = form.object_filter || null
     }
+    // Sent only when changed: a save that leaves it alone keeps the live members.
+    if (
+      isBundle.value &&
+      props.object.bundle_kind === 'location' &&
+      form.bundle_precision !== storedPrecision.value
+    )
+      updates.bundle_precision = form.bundle_precision
 
     if (props.object.type === 'line') {
       updates.host_name = form.host_name || null

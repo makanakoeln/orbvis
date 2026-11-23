@@ -2710,3 +2710,24 @@ msgstr "Um die Hosts zu ändern, das Bündel auflösen und neu bündeln."
 
 msgid "Hosts placed at this location join automatically."
 msgstr "Hosts an diesem Standort kommen automatisch hinzu."
+
+msgid "Match hosts within"
+msgstr "Hosts zuordnen im Umkreis von"
+
+msgid "The same spot"
+msgstr "Genau dieser Punkt"
+
+msgid "About 10 m"
+msgstr "Etwa 10 m"
+
+msgid "About 100 m"
+msgstr "Etwa 100 m"
+
+msgid "About 1 km"
+msgstr "Etwa 1 km"
+
+msgid "About 10 km"
+msgstr "Etwa 10 km"
+
+msgid "%{n} decimal places"
+msgstr "%{n} Nachkommastellen"

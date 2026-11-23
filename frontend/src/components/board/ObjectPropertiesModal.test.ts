@@ -118,4 +118,46 @@ describe('ObjectPropertiesModal – geo bundle', () => {
     expect(saved).not.toHaveProperty('object_filter')
     expect(saved).not.toHaveProperty('object_types')
   })
+
+  async function saved(obj: BoardObject, precision?: number) {
+    const wrapper = shallowMount(ObjectPropertiesModal, {
+      props: { object: obj, connectionId: 'c1' },
+      global: { renderStubDefaultSlot: true }
+    })
+    await flushPromises()
+    const select = wrapper.find('#orb-props-bundle-precision')
+    if (precision !== undefined) await select.setValue(String(precision))
+    await (wrapper.vm as unknown as { save: () => Promise<void> }).save()
+    return {
+      offered: select.exists(),
+      updates: wrapper.emitted('save')?.[0]?.[0] as Record<string, unknown>
+    }
+  }
+
+  it('lets a location bundle match hosts within a chosen distance', async () => {
+    const { offered, updates } = await saved(bundle, 2)
+    expect(offered).toBe(true)
+    expect(updates.bundle_precision).toBe(2)
+  })
+
+  it('leaves the precision alone on a save that does not change it', async () => {
+    expect((await saved(bundle)).updates).not.toHaveProperty('bundle_precision')
+  })
+
+  it('shows a stored precision outside the offered distances', async () => {
+    const wrapper = shallowMount(ObjectPropertiesModal, {
+      props: { object: { ...bundle, bundle_precision: 7 }, connectionId: 'c1' },
+      global: { renderStubDefaultSlot: true }
+    })
+    await flushPromises()
+    const select = wrapper.find<HTMLSelectElement>('#orb-props-bundle-precision')
+    expect(select.element.value).toBe('7')
+    expect(select.text()).toContain('7 decimal places')
+  })
+
+  it('offers no distance for a static bundle', async () => {
+    const { offered, updates } = await saved({ ...bundle, bundle_kind: 'static' })
+    expect(offered).toBe(false)
+    expect(updates).not.toHaveProperty('bundle_precision')
+  })
 })
