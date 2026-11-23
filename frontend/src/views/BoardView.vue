@@ -1287,7 +1287,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import OnboardingTour from '@/components/OnboardingTour.vue'
@@ -2187,9 +2187,9 @@ async function onSettingsUpdated() {
 
 // Re-run whenever the map name changes (component is reused by Vue Router between maps).
 // Reset all edit state so edit mode, selection, and unsaved changes from Map A
-// don't carry over when navigating to Map B.
-watchEffect(async () => {
-  const name = boardName.value
+// don't carry over when navigating to Map B. Only the name may trigger it: a
+// renewed token must not reload the board and drop an edit under way.
+async function openBoard(name: string) {
   stopRotation()
   editor.resetForNewMap()
 
@@ -2207,7 +2207,9 @@ watchEffect(async () => {
   ) {
     showBoardTour.value = true
   }
-})
+}
+
+watch(boardName, (name) => void openBoard(name), { immediate: true })
 
 function onKeyDown(e: KeyboardEvent) {
   if (!editor.editMode.value) return
