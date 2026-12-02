@@ -5,6 +5,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # 3.3.14 reports false ".value" errors on reactive() in templates
+      - dependency-name: vue-tsc
+        versions: ["3.3.14"]
+      # volar and typescript-eslint still require typescript <7
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       # vitest and @vitest/* must move in lockstep, including majors
       vitest:
