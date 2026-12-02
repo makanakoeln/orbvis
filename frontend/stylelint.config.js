@@ -55,6 +55,13 @@ export default {
     {
       files: ['**/*.vue'],
       customSyntax: 'postcss-html',
+      rules: {
+        // v-bind() is SFC syntax that Vue compiles to a custom property
+        'declaration-property-value-no-unknown': [
+          true,
+          { ignoreProperties: { '/.+/': '/v-bind\\(/' } },
+        ],
+      },
     },
   ],
 }

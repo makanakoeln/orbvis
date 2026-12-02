@@ -513,12 +513,12 @@ const graphStyle = computed(() => ({
   0%,
   100% {
     opacity: 1;
-    r: 3;
+    r: 3px;
   }
 
   50% {
     opacity: 0.4;
-    r: 2;
+    r: 2px;
   }
 }
 
