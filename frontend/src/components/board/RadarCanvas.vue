@@ -140,6 +140,21 @@
           >
             {{ state.output }}
           </p>
+
+          <div
+            v-if="showServiceSummary && !compact && state.type === 'host' && state.services_summary"
+            class="orb-radar__services"
+          >
+            <span
+              v-for="cell in serviceCells(state.services_summary)"
+              :key="cell.label"
+              class="orb-radar__badge orb-radar__service-count"
+              :class="[cell.badge, cell.count === 0 ? 'orb-radar__service-count--zero' : '']"
+              :title="`${cell.count} ${cell.label}`"
+            >
+              {{ cell.count }}
+            </span>
+          </div>
         </div>
         <div
           v-if="compactOverflow > 0"
@@ -163,7 +178,7 @@ import { computed } from 'vue'
 
 import CmkLoading from '@/components/cmk/CmkLoading'
 
-import type { BoardObject, ObjectState } from '@/types/api'
+import type { BoardObject, ObjectState, ServicesSummary } from '@/types/api'
 import { type FilterField, matchesFilterTerms, parseFilterTerms } from '@/utils/objectFilter'
 import { isProblemState } from '@/utils/problemState'
 import usei18n from '@/vendor/cmk/lib/i18n'
@@ -178,6 +193,7 @@ const props = defineProps<{
   problemsOnly?: boolean
   compact?: boolean
   loading?: boolean
+  showServiceSummary?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -212,6 +228,17 @@ function stateToBoardObject(state: ObjectState): BoardObject {
 function onCardClick(state: ObjectState, event: MouseEvent) {
   if (props.compact) return
   emit('object-click', stateToBoardObject(state), event)
+}
+
+// Service-state counts on host cards, worst first, in the badge colours of the
+// matching states (UNKNOWN uses the orange of the unreachable badge, as in Checkmk).
+function serviceCells(summary: ServicesSummary): { label: string; count: number; badge: string }[] {
+  return [
+    { label: 'CRIT', count: summary.critical, badge: 'orb-radar__badge--crit' },
+    { label: 'WARN', count: summary.warning, badge: 'orb-radar__badge--warn' },
+    { label: 'UNKNOWN', count: summary.unknown, badge: 'orb-radar__badge--unreach' },
+    { label: 'OK', count: summary.ok, badge: 'orb-radar__badge--ok' }
+  ]
 }
 
 // State severity for sorting (worst first)
@@ -258,10 +285,26 @@ function passesFilters(s: ObjectState): boolean {
   return true
 }
 
+// Worst state first. With the service counts on, hosts of the same state
+// follow by their CRIT, WARN and UNKNOWN services, so the host with the most
+// broken services comes first. Ties fall back to the name to keep the order stable.
+function compareStates(a: ObjectState, b: ObjectState): number {
+  const bySeverity = (severity[b.state] ?? 0) - (severity[a.state] ?? 0)
+  if (bySeverity) return bySeverity
+  if (props.showServiceSummary) {
+    const sa = a.services_summary
+    const sb = b.services_summary
+    const byServices =
+      (sb?.critical ?? 0) - (sa?.critical ?? 0) ||
+      (sb?.warning ?? 0) - (sa?.warning ?? 0) ||
+      (sb?.unknown ?? 0) - (sa?.unknown ?? 0)
+    if (byServices) return byServices
+  }
+  return displayName(a).localeCompare(displayName(b), undefined, { numeric: true })
+}
+
 const sortedStates = computed(() => {
-  const all = Object.values(props.states).sort(
-    (a, b) => (severity[b.state] ?? 0) - (severity[a.state] ?? 0)
-  )
+  const all = Object.values(props.states).sort(compareStates)
   const filtered = all.filter(passesFilters)
   return props.compact ? filtered.slice(0, COMPACT_LIMIT) : filtered
 })
@@ -694,6 +737,24 @@ function stateTextClass(state: string): string {
 .orb-radar__badge--neutral {
   color: var(--text-muted);
   background: var(--bg-hover);
+}
+
+/* Four equal columns across the card, so the counts line up from card to card
+   and never wrap, whatever their number of digits. */
+.orb-radar__services {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--dimension-3);
+  margin-top: var(--dimension-4);
+}
+
+.orb-radar__service-count {
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.orb-radar__service-count--zero {
+  opacity: 0.35;
 }
 
 .orb-radar__output {

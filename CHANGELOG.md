@@ -4,6 +4,12 @@ All notable changes to OrbVis are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Radar boards with hosts (all hosts or a host group) can show the service states of each host on its card: four badges below the output with the number of CRIT, WARN, UNKNOWN and OK services, in the colors of the state badge. Off by default; enable *Show service states on host cards* in the board settings. With the option on, hosts of the same state are sorted by their number of CRIT, then WARN, then UNKNOWN services. Cards of the same state now always follow in name order instead of the order Livestatus returned them
+
 ## [0.7.0] - 2026-12-02
 
 Feature release on top of 0.6.0: Checkmk labels and object captions in

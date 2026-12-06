@@ -330,6 +330,9 @@ class RadarView(BaseModel):
     # instead of lingering invisibly in the board file.
     object_filter: str | None = None
     problems_only: bool = False
+    # Host cards show their service-state counts (CRIT / WARN / UNKNOWN / OK)
+    # below the output. Off keeps existing radar boards unchanged.
+    show_service_summary: bool = False
 
     @field_validator("object_filter")
     @classmethod
