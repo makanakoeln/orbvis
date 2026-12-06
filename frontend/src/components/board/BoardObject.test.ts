@@ -35,6 +35,8 @@ describe('BoardObject – image size', () => {
     expect(style.width).toBe('100px')
     expect(style.height).toBe('100px')
     expect(style.objectFit).toBe('contain')
+    // Fixed sizes must not be capped by the parent's width near the right edge.
+    expect(style.maxWidth).toBe('none')
   })
 
   it('only caps an image at the board icon size without an explicit image_size', () => {
@@ -109,5 +111,23 @@ describe('BoardObject – text only', () => {
   it('keeps the label border unless the border follows the state', () => {
     expect(textPillStyle('CRITICAL').outline).toBe('1px solid rgb(229, 229, 229)')
     expect(textPillStyle('OK', { state_border: true }).outline).toBe('2px solid rgb(34, 197, 94)')
+  })
+})
+
+describe('BoardObject – custom icon size', () => {
+  it('keeps a host custom icon at the icon size, not capped by the parent width', () => {
+    const style = imgStyle(
+      makeImageObject({
+        id: 'host_1',
+        type: 'host',
+        host_name: 'srv01',
+        image_src: null,
+        display: { mode: 'icon', image: 'box.svg' }
+      }),
+      200
+    )
+    expect(style.width).toBe('200px')
+    expect(style.height).toBe('200px')
+    expect(style.maxWidth).toBe('none')
   })
 })

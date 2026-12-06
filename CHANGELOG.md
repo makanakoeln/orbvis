@@ -4,6 +4,12 @@ All notable changes to OrbVis are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Custom icons and images with a fixed size no longer shrink when they sit near the right edge of a board and the browser window gets smaller
+
 ## [0.7.0] - 2026-12-02
 
 Feature release on top of 0.6.0: Checkmk labels and object captions in
