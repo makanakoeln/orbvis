@@ -15,29 +15,44 @@
   >
     <!-- Grid overlay — viewBox keeps coords in native canvas space so the
              snap intervals match drag-quantised object positions even after
-             the canvas asymmetric-stretches into the pane. -->
+             the canvas asymmetric-stretches into the pane. Fine grids are drawn
+             at a readable multiple of the step; every fifth line is stronger. -->
     <svg
-      v-if="editMode && (snapGrid ?? 0) > 0"
+      v-if="editMode && gridStep > 0"
       class="orb-canvas__grid"
       :viewBox="`0 0 ${canvasWidth} ${canvasHeight}`"
       preserveAspectRatio="none"
     >
       <defs>
         <pattern
-          :id="`grid-${snapGrid}`"
-          :width="snapGrid"
-          :height="snapGrid"
+          :id="`grid-minor-${gridStep}`"
+          :width="gridStep"
+          :height="gridStep"
           patternUnits="userSpaceOnUse"
         >
           <path
-            :d="`M ${snapGrid} 0 L 0 0 0 ${snapGrid}`"
+            :d="`M ${gridStep} 0 L 0 0 0 ${gridStep}`"
             fill="none"
-            stroke="rgba(99,102,241,0.6)"
+            stroke="rgba(99,102,241,0.35)"
+            stroke-width="1"
+          />
+        </pattern>
+        <pattern
+          :id="`grid-major-${gridStep}`"
+          :width="gridMajorStep"
+          :height="gridMajorStep"
+          patternUnits="userSpaceOnUse"
+        >
+          <path
+            :d="`M ${gridMajorStep} 0 L 0 0 0 ${gridMajorStep}`"
+            fill="none"
+            stroke="rgba(99,102,241,0.75)"
             stroke-width="1"
           />
         </pattern>
       </defs>
-      <rect width="100%" height="100%" :fill="`url(#grid-${snapGrid})`" />
+      <rect width="100%" height="100%" :fill="`url(#grid-minor-${gridStep})`" />
+      <rect width="100%" height="100%" :fill="`url(#grid-major-${gridStep})`" />
     </svg>
 
     <!-- Marquee (rubber-band) selection rectangle -->
@@ -201,6 +216,7 @@ import {
   passesProblemFilter
 } from '@/utils/objectFilter'
 import { resolveBoardLabelOptions } from '@/utils/objectLabel'
+import { GRID_MAJOR_EVERY, gridDrawStep } from '@/utils/snapGrid'
 import { resolveTemplate } from '@/utils/template'
 
 import BoardLine from './BoardLine.vue'
@@ -322,6 +338,9 @@ const _resizeInitH = ref(0)
 const _resizeStartX = ref(0)
 const _resizeStartY = ref(0)
 const localResizeDimensions = reactive<Record<string, { width: number; height: number }>>({})
+
+const gridStep = computed(() => gridDrawStep(props.snapGrid ?? 0))
+const gridMajorStep = computed(() => gridStep.value * GRID_MAJOR_EVERY)
 
 function _snap(v: number): number {
   if (!props.snapGrid) return v

@@ -177,7 +177,7 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
     _onDragSaved = cb
   }
 
-  const snapGrid = ref(0) // 0 = off, 10 or 20 = snap to grid
+  const snapGrid = ref(0) // 0 = off, otherwise one of SNAP_GRID_SIZES
   function _snap(v: number): number {
     if (!snapGrid.value) return v
     return Math.round(v / snapGrid.value) * snapGrid.value

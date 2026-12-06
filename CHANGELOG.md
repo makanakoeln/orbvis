@@ -4,6 +4,12 @@ All notable changes to OrbVis are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The editor grid offers finer and coarser steps: off, 1, 5, 10, 20, 50 and 100 board units, in the edit panel and in the grid button menu. Fine grids draw only every few lines so the board stays readable, and every fifth drawn line is stronger
+
 ## [0.7.0] - 2026-12-02
 
 Feature release on top of 0.6.0: Checkmk labels and object captions in

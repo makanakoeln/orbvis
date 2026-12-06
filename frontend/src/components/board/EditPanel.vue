@@ -322,6 +322,7 @@ import {
   flattenAggregationLeaves
 } from '@/utils/aggregationTree'
 import { placeableObjectTypes } from '@/utils/dropdownOptions'
+import { SNAP_GRID_SIZES } from '@/utils/snapGrid'
 import usei18n from '@/vendor/cmk/lib/i18n'
 
 import AutocompleteInput from './AutocompleteInput.vue'
@@ -337,9 +338,7 @@ const snapGridOptions = computed(() => ({
   type: 'fixed' as const,
   suggestions: [
     { name: '0', title: _t('off') },
-    { name: '10', title: '10 px' },
-    { name: '20', title: '20 px' },
-    { name: '50', title: '50 px' }
+    ...SNAP_GRID_SIZES.map((size) => ({ name: String(size), title: String(size) }))
   ]
 }))
 
