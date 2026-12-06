@@ -279,3 +279,103 @@ describe('BoardCanvas – wheel zoom', () => {
     expect(canvas.attributes('style') ?? '').not.toContain('zoom')
   })
 })
+
+// Alignment guides while dragging in the editor. The canvas rect is pinned to
+// the native size so one screen pixel is one board unit.
+describe('BoardCanvas – alignment guides', () => {
+  const stubs = { HoverMenu: true, ContextMenu: true, BoardObject: true, BoardLine: true }
+  let pinia: ReturnType<typeof createPinia>
+
+  beforeEach(() => {
+    pinia = createPinia()
+    setActivePinia(pinia)
+  })
+
+  const host = (id: string, x: number, y: number) => ({ ...sampleConfig.objects[0]!, id, x, y })
+
+  function mountCanvas(objects: BoardConfig['objects']) {
+    const wrapper = mount(BoardCanvas, {
+      props: {
+        ...baseProps,
+        editMode: true,
+        config: { ...sampleConfig, canvas_width: 1000, canvas_height: 800, objects }
+      },
+      global: { plugins: [pinia], stubs },
+      attachTo: document.body
+    })
+    const canvas = wrapper.find('.orb-canvas').element as HTMLElement
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 800)
+    return { wrapper, canvas }
+  }
+
+  const pointer = (el: Element, type: string, x: number, y: number, altKey = false) =>
+    el.dispatchEvent(
+      new MouseEvent(type, { clientX: x, clientY: y, altKey, bubbles: true, cancelable: true })
+    )
+
+  async function drag(
+    wrapper: ReturnType<typeof mountCanvas>['wrapper'],
+    canvas: HTMLElement,
+    id: string,
+    from: [number, number],
+    to: [number, number],
+    altKey = false
+  ) {
+    pointer(wrapper.find(`[data-object-id="${id}"]`).element, 'pointerdown', ...from)
+    pointer(canvas, 'pointermove', ...to, altKey)
+    await wrapper.vm.$nextTick()
+  }
+
+  it('snaps onto another object’s column and shows a vertical guide', async () => {
+    const { wrapper, canvas } = mountCanvas([host('a', 100, 100), host('b', 500, 500)])
+    await drag(wrapper, canvas, 'b', [500, 500], [103, 300])
+    expect(wrapper.find('.orb-canvas__guide--vertical').exists()).toBe(true)
+    expect(wrapper.find('.orb-canvas__guide--horizontal').exists()).toBe(false)
+    pointer(canvas, 'pointerup', 103, 300)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('object-drag-end')?.[0]).toEqual(['b', 100, 300])
+    expect(wrapper.find('.orb-canvas__guide').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('drags freely without guides while Alt is held', async () => {
+    const { wrapper, canvas } = mountCanvas([host('a', 100, 100), host('b', 500, 500)])
+    await drag(wrapper, canvas, 'b', [500, 500], [103, 300], true)
+    expect(wrapper.find('.orb-canvas__guide').exists()).toBe(false)
+    pointer(canvas, 'pointerup', 103, 300)
+    expect(wrapper.emitted('object-drag-end')?.[0]).toEqual(['b', 103, 300])
+    wrapper.unmount()
+  })
+
+  // A wide window stretches the 1000-unit board to 2000 px: one board unit is
+  // two screen pixels across, and the 6 px reach is 3 units on that axis.
+  it('measures the snap reach in screen pixels on a stretched wide canvas', async () => {
+    const { wrapper, canvas } = mountCanvas([host('a', 100, 100), host('b', 500, 500)])
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 2000, 800)
+    await drag(wrapper, canvas, 'b', [1000, 500], [205, 300]) // x 102.5: 5 px off
+    expect(wrapper.find('.orb-canvas__guide--vertical').exists()).toBe(true)
+    pointer(canvas, 'pointerup', 205, 300)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('object-drag-end')?.[0]).toEqual(['b', 100, 300])
+    wrapper.unmount()
+  })
+
+  it('does not snap beyond the screen reach on a stretched wide canvas', async () => {
+    const { wrapper, canvas } = mountCanvas([host('a', 100, 100), host('b', 500, 500)])
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 2000, 800)
+    await drag(wrapper, canvas, 'b', [1000, 500], [210, 300]) // x 105: 10 px off
+    expect(wrapper.find('.orb-canvas__guide').exists()).toBe(false)
+    pointer(canvas, 'pointerup', 210, 300)
+    expect(wrapper.emitted('object-drag-end')?.[0]).toEqual(['b', 105, 300])
+    wrapper.unmount()
+  })
+
+  it('does not pull an object onto a guide on a jittery click', async () => {
+    const { wrapper, canvas } = mountCanvas([host('a', 100, 100), host('b', 105, 400)])
+    await drag(wrapper, canvas, 'b', [105, 400], [106, 400])
+    expect(wrapper.find('.orb-canvas__guide').exists()).toBe(false)
+    pointer(canvas, 'pointerup', 106, 400)
+    expect(wrapper.emitted('object-drag-end')).toBeUndefined()
+    wrapper.unmount()
+  })
+})
