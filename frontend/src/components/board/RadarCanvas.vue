@@ -384,8 +384,11 @@ function stateTextClass(state: string): string {
 
 <style scoped>
 .orb-radar {
+  /* The board area around it is not a flex container, so flex: 1 never sized
+     the radar: it grew to the height of all cards and the area clipped the
+     rest. Fill the area instead so the radar itself scrolls. */
+  height: 100%;
   overflow: auto;
-  flex: 1;
   padding: var(--dimension-8);
   background: var(--bg);
 }
