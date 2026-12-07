@@ -116,6 +116,41 @@ class TestObjectMutations:
         assert new.x == 42
         assert new.y == 7
 
+    def test_update_object_sets_and_clears_extra_line_bends(self, boards_dir: Path) -> None:
+        board_service.create_board(BoardCreate(name="ob"))
+        board_service.add_object("ob", _obj("l1", type="line", x2=400, y2=0))
+        bent = board_service.update_object(
+            "ob",
+            "l1",
+            BoardObjectUpdate(
+                mid_x=200,
+                mid_y=200,
+                start_bend_x=0,
+                start_bend_y=200,
+                end_bend_x=400,
+                end_bend_y=200,
+            ),
+        )
+        assert bent is not None
+        assert (bent.start_bend_x, bent.start_bend_y) == (0, 200)
+        assert (bent.end_bend_x, bent.end_bend_y) == (400, 200)
+        # "Remove bends" sends nulls for the mid bend and both extra bends.
+        straight = board_service.update_object(
+            "ob",
+            "l1",
+            BoardObjectUpdate(
+                mid_x=None,
+                mid_y=None,
+                start_bend_x=None,
+                start_bend_y=None,
+                end_bend_x=None,
+                end_bend_y=None,
+            ),
+        )
+        assert straight is not None
+        assert straight.mid_x is None
+        assert straight.start_bend_x is None and straight.end_bend_y is None
+
     def test_update_unknown_object_returns_none(self, boards_dir: Path) -> None:
         board_service.create_board(BoardCreate(name="ob"))
         assert board_service.update_object("ob", "absent", BoardObjectUpdate(x=1)) is None

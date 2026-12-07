@@ -127,6 +127,213 @@ describe('useBoardEditor line drag — bound endpoints', () => {
   })
 })
 
+describe('useBoardEditor line drag — extra bends', () => {
+  let mapName: Ref<string>
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    mapName = ref('board1')
+    mockBoardsApi.updateObject.mockClear()
+  })
+
+  afterEach(() => {
+    document.dispatchEvent(new MouseEvent('mouseup'))
+    document.body.innerHTML = ''
+  })
+
+  // Start (0,0), mid bend (200,200), end (400,0); the end half already has a bend.
+  function boardWithBentLine(): BoardConfig {
+    const line = makeObject({
+      id: 'line1',
+      type: 'line',
+      x: 0,
+      y: 0,
+      x2: 400,
+      y2: 0,
+      mid_x: 200,
+      mid_y: 200,
+      end_bend_x: 350,
+      end_bend_y: 150
+    })
+    return { objects: [line] } as unknown as BoardConfig
+  }
+
+  function setup() {
+    const store = useBoardsStore()
+    store.currentBoard = boardWithBentLine()
+    const editor = useBoardEditor(mapName, async () => {})
+    const line = store.currentBoard.objects.find((o) => o.id === 'line1')!
+    return { editor, line }
+  }
+
+  it('adds a start bend halfway between start and mid bend and moves only that point', () => {
+    const { editor, line } = setup()
+
+    editor.startLineDrag(mouse(100, 100), line, 'start_bend', makeCanvas())
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 70, clientY: 140 }))
+
+    const dragged = editor.lineDragPositions['line1']!
+    expect([dragged.start_bend_x, dragged.start_bend_y]).toEqual([70, 140]) // (100,100) − 30 + 40
+    expect([dragged.mid_x, dragged.mid_y]).toEqual([200, 200])
+    expect([dragged.end_bend_x, dragged.end_bend_y]).toEqual([350, 150])
+    expect([dragged.x, dragged.y, dragged.x2, dragged.y2]).toEqual([0, 0, 400, 0])
+  })
+
+  it('moves the mid bend and every set extra bend with the line', () => {
+    const { editor, line } = setup()
+
+    editor.startLineDrag(mouse(300, 300), line, 'move', makeCanvas())
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 310, clientY: 320 }))
+
+    const dragged = editor.lineDragPositions['line1']!
+    expect([dragged.mid_x, dragged.mid_y]).toEqual([210, 220])
+    expect([dragged.end_bend_x, dragged.end_bend_y]).toEqual([360, 170])
+    // A bend that was never set stays unset.
+    expect([dragged.start_bend_x, dragged.start_bend_y]).toEqual([null, null])
+  })
+
+  it('keeps the extra bends when the mid bend is dragged', () => {
+    const { editor, line } = setup()
+
+    editor.startLineDrag(mouse(200, 200), line, 'mid', makeCanvas())
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 250 }))
+
+    const dragged = editor.lineDragPositions['line1']!
+    expect([dragged.mid_x, dragged.mid_y]).toEqual([200, 250])
+    expect([dragged.end_bend_x, dragged.end_bend_y]).toEqual([350, 150])
+  })
+
+  it('snaps a dragged bend onto an exact right angle and flags the angle hint', () => {
+    const { editor, line } = setup()
+
+    // Start bend between start (0,0) and mid (200,200): (4,198) is almost a
+    // right angle (start → straight down → across to the mid bend).
+    editor.startLineDrag(mouse(100, 100), line, 'start_bend', makeCanvas())
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 4, clientY: 198 }))
+
+    const dragged = editor.lineDragPositions['line1']!
+    expect(dragged.angle_marks).toContainEqual({ at: 'start_bend', angle: 90 })
+    const v1 = { x: 0 - dragged.start_bend_x!, y: 0 - dragged.start_bend_y! }
+    const v2 = { x: 200 - dragged.start_bend_x!, y: 200 - dragged.start_bend_y! }
+    expect(v1.x * v2.x + v1.y * v2.y).toBeCloseTo(0, 0)
+  })
+
+  it('judges the right angle as drawn on a canvas stretched more in y than in x', () => {
+    const { editor, line } = setup()
+    // Board 1000×500 drawn at 1000×1000 px: y is stretched twice as much as x.
+    const canvas = makeCanvas()
+    canvas.dataset.nativeWidth = '1000'
+    canvas.dataset.nativeHeight = '500'
+
+    // Board (100,100) is screen (100,200); drop near the screen right angle
+    // between start (0,0) and mid bend (200,400 on screen).
+    editor.startLineDrag(mouse(100, 200), line, 'start_bend', canvas)
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 4, clientY: 398 }))
+
+    const dragged = editor.lineDragPositions['line1']!
+    expect(dragged.angle_marks).toContainEqual({ at: 'start_bend', angle: 90 })
+    const px = dragged.start_bend_x!
+    const py = dragged.start_bend_y! * 2
+    // Perpendicular on screen (the stored point is rounded to 0.01 units).
+    const v1 = { x: -px, y: -py }
+    const v2 = { x: 200 - px, y: 400 - py }
+    const cos = (v1.x * v2.x + v1.y * v2.y) / (Math.hypot(v1.x, v1.y) * Math.hypot(v2.x, v2.y))
+    expect(Math.abs(cos)).toBeLessThan(1e-3)
+  })
+
+  it('snaps the mid bend onto the straight run between its neighbours', () => {
+    const { editor, line } = setup()
+
+    // Mid neighbours: start (0,0) and the end bend (350,150).
+    editor.startLineDrag(mouse(200, 200), line, 'mid', makeCanvas())
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 175, clientY: 78 }))
+
+    const dragged = editor.lineDragPositions['line1']!
+    expect(dragged.angle_marks).toContainEqual({ at: 'mid', angle: 180 })
+    // On the line y = 150/350 · x.
+    expect(dragged.mid_y!).toBeCloseTo((dragged.mid_x! * 150) / 350, 1)
+  })
+
+  it('shows no angle hint for other angles', () => {
+    const { editor, line } = setup()
+
+    editor.startLineDrag(mouse(200, 200), line, 'mid', makeCanvas())
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 250 }))
+
+    expect(editor.lineDragPositions['line1']!.angle_marks).toEqual([])
+  })
+
+  // Start (0,0) → start bend (0,200) → mid (200,200) → end bend (400,100) → end (400,0):
+  // the start bend is an exact right angle.
+  function boardWithRightAngle() {
+    const store = useBoardsStore()
+    store.currentBoard = {
+      objects: [
+        makeObject({
+          id: 'line1',
+          type: 'line',
+          x: 0,
+          y: 0,
+          x2: 400,
+          y2: 0,
+          mid_x: 200,
+          mid_y: 200,
+          start_bend_x: 0,
+          start_bend_y: 200,
+          end_bend_x: 400,
+          end_bend_y: 100
+        })
+      ]
+    } as unknown as BoardConfig
+    const editor = useBoardEditor(mapName, async () => {})
+    return { editor, line: store.currentBoard.objects[0]! }
+  }
+
+  it('also flags the other bends that sit on an exact angle', () => {
+    const { editor, line } = boardWithRightAngle()
+
+    // Drag the end bend; the untouched start bend keeps its right angle.
+    editor.startLineDrag(mouse(400, 100), line, 'end_bend', makeCanvas())
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 380, clientY: 120 }))
+
+    expect(editor.lineDragPositions['line1']!.angle_marks).toEqual([
+      { at: 'start_bend', angle: 90 }
+    ])
+  })
+
+  it('drops the hint of a bend whose angle the drag breaks', () => {
+    const { editor, line } = boardWithRightAngle()
+
+    // Moving the mid bend down tilts the run from the start bend.
+    editor.startLineDrag(mouse(200, 200), line, 'mid', makeCanvas())
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 260 }))
+
+    const marks = editor.lineDragPositions['line1']!.angle_marks!
+    expect(marks.some((m) => m.at === 'start_bend')).toBe(false)
+  })
+
+  it('saves the extra bends when the drag ends', async () => {
+    const { editor, line } = setup()
+
+    editor.startLineDrag(mouse(100, 100), line, 'start_bend', makeCanvas())
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 100, clientY: 150 }))
+    document.dispatchEvent(new MouseEvent('mouseup'))
+    await Promise.resolve()
+
+    expect(mockBoardsApi.updateObject).toHaveBeenCalledWith(
+      'board1',
+      'line1',
+      expect.objectContaining({
+        start_bend_x: 100,
+        start_bend_y: 150,
+        end_bend_x: 350,
+        end_bend_y: 150
+      }),
+      null
+    )
+  })
+})
+
 describe('useBoardEditor on a location bundle of an automap', () => {
   const stored = makeObject({
     id: 'bundle_1',

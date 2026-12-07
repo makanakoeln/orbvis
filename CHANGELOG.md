@@ -4,6 +4,12 @@ All notable changes to OrbVis are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Lines can bend at up to three points, so a line can go around two corners: once a line has a bend, each of its two halves offers one more bend handle (hollow until dragged, like the first one). The middle bend keeps the caption, the in/out labels and the inward arrows. *Remove bends* in the context menu straightens the whole line again. While a bend is dragged, it snaps to an exact right angle or a straight run when it comes within 3°, and a small corner square or half circle shows briefly at the bend. The other bends of the line show the same hint while they sit on an exact angle, so a drag shows which corners it keeps
+
 ## [0.7.0] - 2026-12-02
 
 Feature release on top of 0.6.0: Checkmk labels and object captions in

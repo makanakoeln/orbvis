@@ -441,6 +441,13 @@ class BoardObject(BaseModel):
     # mirrors NagVis' explicit middle coordinate on two-segment lines.
     mid_x: int | float | None = None
     mid_y: int | float | None = None
+    # Optional extra bends, one per half: start → start bend → mid and
+    # mid → end bend → end. Only drawn while the line has a mid bend, so the
+    # mid point keeps carrying the caption, the in/out split and the arrows.
+    start_bend_x: int | float | None = None
+    start_bend_y: int | float | None = None
+    end_bend_x: int | float | None = None
+    end_bend_y: int | float | None = None
     # Line endpoint bindings: when set, the start/end follows the referenced
     # object's position instead of a fixed coordinate (sticky connectors).
     start_ref: str | None = None
@@ -686,6 +693,10 @@ class BoardObjectUpdate(BaseModel):
     lng2: float | None = None
     mid_x: int | float | None = None
     mid_y: int | float | None = None
+    start_bend_x: int | float | None = None
+    start_bend_y: int | float | None = None
+    end_bend_x: int | float | None = None
+    end_bend_y: int | float | None = None
     start_ref: str | None = None
     end_ref: str | None = None
     line_style: LineStyle | None = None

@@ -9,6 +9,7 @@ import { useAuthStore } from '@/stores/auth'
 import { changesAutomap, shapesAutomap, useBoardsStore } from '@/stores/boards'
 import { useSettingsStore } from '@/stores/settings'
 import type { BoardObject, ObjectType } from '@/types/api'
+import { BEND_EXACT_TOLERANCE, type BendAngle, snapBendAngle } from '@/utils/bendAngle'
 import usei18n from '@/vendor/cmk/lib/i18n'
 
 export interface NewObjectDraft {
@@ -33,12 +34,23 @@ interface LineCoords {
   y2: number
   mid_x: number | null
   mid_y: number | null
+  start_bend_x: number | null
+  start_bend_y: number | null
+  end_bend_x: number | null
+  end_bend_y: number | null
+  // Bends that sit on an exact right angle or straight run during a drag;
+  // drive the short angle hints on the line. Never saved.
+  angle_marks?: { at: BendKey; angle: BendAngle }[]
 }
+
+type BendKey = 'mid' | 'start_bend' | 'end_bend'
+
+export type LineDragMode = 'move' | 'start' | 'end' | 'mid' | 'start_bend' | 'end_bend'
 
 type DragTarget = {
   kind: 'line'
   id: string
-  mode: 'move' | 'start' | 'end' | 'mid'
+  mode: LineDragMode
   init: LineCoords
   mouseStartX: number
   mouseStartY: number
@@ -222,6 +234,14 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
     const hasMid = init.mid_x != null && init.mid_y != null
     const baseMidX = init.mid_x ?? (init.x + init.x2) / 2
     const baseMidY = init.mid_y ?? (init.y + init.y2) / 2
+    // The extra bends keep their stored spot unless their own handle is dragged.
+    const bends = {
+      start_bend_x: init.start_bend_x,
+      start_bend_y: init.start_bend_y,
+      end_bend_x: init.end_bend_x,
+      end_bend_y: init.end_bend_y
+    }
+    const shift = (v: number | null, d: number) => (v == null ? null : _snap(Math.round(v + d)))
     if (mode === 'move') {
       // A bound endpoint stays glued to its object while the line is dragged;
       // only the free end(s) and the bend follow the cursor.
@@ -235,7 +255,11 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
         x2: endRef ? endRef.x : _snap(Math.round(init.x2 + dx)),
         y2: endRef ? endRef.y : _snap(Math.round(init.y2 + dy)),
         mid_x: hasMid ? _snap(Math.round(baseMidX + dx)) : null,
-        mid_y: hasMid ? _snap(Math.round(baseMidY + dy)) : null
+        mid_y: hasMid ? _snap(Math.round(baseMidY + dy)) : null,
+        start_bend_x: shift(init.start_bend_x, dx),
+        start_bend_y: shift(init.start_bend_y, dy),
+        end_bend_x: shift(init.end_bend_x, dx),
+        end_bend_y: shift(init.end_bend_y, dy)
       }
     } else if (mode === 'start') {
       lineDragPositions[t.id] = {
@@ -244,7 +268,8 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
         x2: init.x2,
         y2: init.y2,
         mid_x: init.mid_x,
-        mid_y: init.mid_y
+        mid_y: init.mid_y,
+        ...bends
       }
     } else if (mode === 'end') {
       lineDragPositions[t.id] = {
@@ -253,7 +278,27 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
         x2: _snap(Math.round(init.x2 + dx)),
         y2: _snap(Math.round(init.y2 + dy)),
         mid_x: init.mid_x,
-        mid_y: init.mid_y
+        mid_y: init.mid_y,
+        ...bends
+      }
+    } else if (mode === 'start_bend' || mode === 'end_bend') {
+      // Like the mid bend, an extra bend only exists once its handle is
+      // dragged; it starts halfway between the mid bend and its endpoint.
+      const atStart = mode === 'start_bend'
+      const bx = atStart ? init.start_bend_x : init.end_bend_x
+      const by = atStart ? init.start_bend_y : init.end_bend_y
+      const baseX = bx ?? (baseMidX + (atStart ? init.x : init.x2)) / 2
+      const baseY = by ?? (baseMidY + (atStart ? init.y : init.y2)) / 2
+      lineDragPositions[t.id] = {
+        x: init.x,
+        y: init.y,
+        x2: init.x2,
+        y2: init.y2,
+        mid_x: init.mid_x,
+        mid_y: init.mid_y,
+        ...bends,
+        [atStart ? 'start_bend_x' : 'end_bend_x']: _snap(Math.round(baseX + dx)),
+        [atStart ? 'start_bend_y' : 'end_bend_y']: _snap(Math.round(baseY + dy))
       }
     } else {
       lineDragPositions[t.id] = {
@@ -262,8 +307,12 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
         x2: init.x2,
         y2: init.y2,
         mid_x: _snap(Math.round(baseMidX + dx)),
-        mid_y: _snap(Math.round(baseMidY + dy))
+        mid_y: _snap(Math.round(baseMidY + dy)),
+        ...bends
       }
+    }
+    if (mode !== 'move') {
+      _bendAngles(lineDragPositions[t.id]!, mode === 'start' || mode === 'end' ? null : mode)
     }
     if (mode === 'start' || mode === 'end') {
       const lp = lineDragPositions[t.id]!
@@ -273,6 +322,56 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
     } else {
       lineBindCandidate.value = null
     }
+  }
+
+  // Snap the dragged bend onto an exact 90° corner or 180° straight run when it
+  // comes close, against its neighbours along the line (the other bends, else
+  // the endpoints). Then flag every bend of the line that sits on an exact
+  // angle, so the operator also sees the corners the drag keeps or breaks.
+  function _bendAngles(lp: LineCoords, dragged: BendKey | null) {
+    // Angles are judged as drawn: the canvas may stretch x and y differently,
+    // so work in screen space and map a snapped point back to board units.
+    const { sx, sy } = _canvasStretch()
+    const screen = (x: number | null, y: number | null) =>
+      x != null && y != null ? { x: x * sx, y: y * sy } : null
+    const neighbours = (at: BendKey) => {
+      const start = { x: lp.x * sx, y: lp.y * sy }
+      const end = { x: lp.x2 * sx, y: lp.y2 * sy }
+      // Extra bends only count while the line has a mid bend (as drawn).
+      const mid = screen(lp.mid_x, lp.mid_y)
+      const startBend = mid && screen(lp.start_bend_x, lp.start_bend_y)
+      const endBend = mid && screen(lp.end_bend_x, lp.end_bend_y)
+      if (at === 'mid') return [mid, startBend ?? start, endBend ?? end] as const
+      if (at === 'start_bend') return [startBend, start, mid] as const
+      return [endBend, mid, end] as const
+    }
+    if (dragged) {
+      const [p, a, b] = neighbours(dragged)
+      const snapped = p && a && b ? snapBendAngle(p, a, b) : null
+      if (snapped) {
+        const round = (v: number) => Math.round(v * 100) / 100
+        lp[`${dragged}_x` as const] = round(snapped.x / sx)
+        lp[`${dragged}_y` as const] = round(snapped.y / sy)
+      }
+    }
+    const marks: { at: BendKey; angle: BendAngle }[] = []
+    for (const at of ['start_bend', 'mid', 'end_bend'] as const) {
+      const [p, a, b] = neighbours(at)
+      const exact = p && a && b ? snapBendAngle(p, a, b, BEND_EXACT_TOLERANCE) : null
+      if (exact) marks.push({ at, angle: exact.angle })
+    }
+    lp.angle_marks = marks
+  }
+
+  // Screen pixels per board unit along x and y (see _mouseToCanvas).
+  function _canvasStretch(): { sx: number; sy: number } {
+    const el = _canvasEl
+    const nativeW = parseFloat(el?.dataset.nativeWidth ?? '0')
+    const nativeH = parseFloat(el?.dataset.nativeHeight ?? '0')
+    if (!el || nativeW <= 0 || nativeH <= 0) return { sx: 1, sy: 1 }
+    const rect = el.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return { sx: 1, sy: 1 }
+    return { sx: rect.width / nativeW, sy: rect.height / nativeH }
   }
 
   // Track whether this composable has registered document listeners so the
@@ -407,7 +506,7 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
   function startLineDrag(
     event: MouseEvent,
     obj: BoardObject,
-    mode: 'move' | 'start' | 'end' | 'mid',
+    mode: LineDragMode,
     canvasEl: HTMLElement
   ) {
     const mouse = _mouseToCanvas(event, canvasEl)
@@ -426,7 +525,11 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
       x2: endRef ? endRef.x : x2,
       y2: endRef ? endRef.y : y2,
       mid_x: obj.mid_x ?? null,
-      mid_y: obj.mid_y ?? null
+      mid_y: obj.mid_y ?? null,
+      start_bend_x: obj.start_bend_x ?? null,
+      start_bend_y: obj.start_bend_y ?? null,
+      end_bend_x: obj.end_bend_x ?? null,
+      end_bend_y: obj.end_bend_y ?? null
     }
     lineDragPositions[obj.id] = { ...init }
     dragTarget.value = {
@@ -476,7 +579,11 @@ export function useBoardEditor(mapName: Ref<string>, onMapChange: () => Promise<
       x2: lp.x2,
       y2: lp.y2,
       mid_x: lp.mid_x ?? null,
-      mid_y: lp.mid_y ?? null
+      mid_y: lp.mid_y ?? null,
+      start_bend_x: lp.start_bend_x ?? null,
+      start_bend_y: lp.start_bend_y ?? null,
+      end_bend_x: lp.end_bend_x ?? null,
+      end_bend_y: lp.end_bend_y ?? null
     }
     // Sticky connectors: dropping an endpoint onto an object binds it; dropping
     // it in empty space clears any existing binding for that endpoint.

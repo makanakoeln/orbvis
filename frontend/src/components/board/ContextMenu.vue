@@ -187,7 +187,7 @@
         >
           <path stroke-linecap="round" stroke-linejoin="round" d="M4 18L20 6" />
         </svg>
-        {{ _t('Remove bend') }}
+        {{ _t('Remove bends') }}
       </button>
       <button v-if="showEdit" class="orb-ctx__item" @click="$emit('edit')">
         <svg
@@ -275,7 +275,9 @@ defineEmits<{
 
 // A bent line can be straightened back to a direct two-point line.
 const lineHasBend = computed(
-  () => props.object.type === 'line' && props.object.mid_x != null && props.object.mid_y != null
+  () =>
+    props.object.type === 'line' &&
+    [props.object.mid_x, props.object.start_bend_x, props.object.end_bend_x].some((v) => v != null)
 )
 
 // Show detach only for a bound line and only where the user can edit.
