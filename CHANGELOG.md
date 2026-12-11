@@ -4,6 +4,12 @@ All notable changes to OrbVis are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Line label boxes fit their text**: the white box behind a line's perfdata labels is now sized from the drawn text plus a small padding, instead of estimated from the character count, which left wide empty margins on both sides. Applies to every line with a perfdata label
+
 ## [0.7.0] - 2026-12-02
 
 Feature release on top of 0.6.0: Checkmk labels and object captions in
