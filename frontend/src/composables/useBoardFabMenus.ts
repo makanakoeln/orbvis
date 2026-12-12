@@ -4,6 +4,7 @@ import type { useBoardEditor } from '@/composables/useBoardEditor'
 import { useSettingsStore } from '@/stores/settings'
 import type { ObjectType } from '@/types/api'
 import { placeableObjectTypes } from '@/utils/dropdownOptions'
+import { SNAP_GRID_SIZES } from '@/utils/snapGrid'
 import usei18n from '@/vendor/cmk/lib/i18n'
 
 type BoardEditor = ReturnType<typeof useBoardEditor>
@@ -59,9 +60,7 @@ export function useBoardFabMenus(editor: BoardEditor) {
   const gridSnapActive = computed(() => editor.snapGrid.value > 0)
   const gridSizeOptions = computed(() => [
     { value: 0, label: _t('Off') },
-    { value: 10, label: '10 px' },
-    { value: 20, label: '20 px' },
-    { value: 50, label: '50 px' }
+    ...SNAP_GRID_SIZES.map((size) => ({ value: size, label: String(size) }))
   ])
 
   function pickGrid(value: number): void {
