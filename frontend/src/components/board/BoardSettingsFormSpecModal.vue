@@ -262,6 +262,17 @@
                   v-model="form.radar_object_filter"
                   :object-types="form.radar_filter === 'all_services' ? 'service' : 'host'"
                 />
+                <div
+                  v-if="form.radar_filter === 'all_hosts' || form.radar_filter === 'hostgroup'"
+                  class="board-settings__toggle"
+                >
+                  <CmkSwitch v-model="form.radar_show_service_summary" />
+                  <span
+                    class="board-settings__toggle-label"
+                    @click="form.radar_show_service_summary = !form.radar_show_service_summary"
+                    >{{ _t('Show service states on host cards') }}</span
+                  >
+                </div>
               </div>
 
               <!-- Folder tree settings -->
@@ -750,6 +761,7 @@ const form = ref({
   radar_filter: rv?.filter ?? 'hostgroup',
   radar_filter_value: rv?.filter_value ?? '',
   radar_object_filter: rv?.object_filter ?? '',
+  radar_show_service_summary: rv?.show_service_summary ?? false,
   ft_root_folder: ftv?.root_folder ?? '',
   ft_default_view: (ftv?.default_view ?? 'list') as 'list' | 'map',
   ft_default_expand_depth: ftv?.default_expand_depth ?? 1,
@@ -1245,7 +1257,8 @@ function buildViewFromForm(): Record<string, unknown> {
       type: 'radar',
       filter: form.value.radar_filter,
       filter_value: form.value.radar_filter_value,
-      object_filter: form.value.radar_object_filter.trim() || null
+      object_filter: form.value.radar_object_filter.trim() || null,
+      show_service_summary: form.value.radar_show_service_summary
     }
   }
   if (form.value.map_type === 'flow') {

@@ -354,6 +354,7 @@
           :loading="isRadarLoading"
           :filter-needle="boardFilterNeedle"
           :problems-only="problemsOnly"
+          :show-service-summary="radarShowServiceSummary"
           @object-click="onObjectClick"
         />
         <BoardSearch
@@ -1394,6 +1395,10 @@ const worldmapCanvasRef = ref<InstanceType<typeof WorldMapCanvas> | null>(null)
 const isWorldmap = computed(() => boardConfig.value?.view.type === 'worldmap')
 const isFlowmap = computed(() => boardConfig.value?.view.type === 'flow')
 const isRadar = computed(() => boardConfig.value?.view.type === 'radar')
+const radarShowServiceSummary = computed(() => {
+  const view = boardConfig.value?.view
+  return view?.type === 'radar' && view.show_service_summary === true
+})
 const isFolderTree = computed(() => boardConfig.value?.view.type === 'foldertree')
 const isPresentation = computed(() => boardConfig.value?.view.type === 'presentation')
 

@@ -2731,3 +2731,6 @@ msgstr "Etwa 10 km"
 
 msgid "%{n} decimal places"
 msgstr "%{n} Nachkommastellen"
+
+msgid "Show service states on host cards"
+msgstr "Service-Status auf Host-Kacheln anzeigen"

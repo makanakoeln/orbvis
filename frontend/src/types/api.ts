@@ -98,6 +98,7 @@ export interface RadarView {
   filter_value: string
   object_filter?: string | null
   problems_only?: boolean
+  show_service_summary?: boolean
 }
 export interface FlowNodePosition {
   x: number
