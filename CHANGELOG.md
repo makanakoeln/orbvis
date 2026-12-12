@@ -4,6 +4,16 @@ All notable changes to OrbVis are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Alignment guides in the editor: while an object is dragged near the same horizontal or vertical position as another object, it snaps onto that line and a dashed guide is drawn through all objects on it. Alignment takes precedence over the grid; hold Alt to drag without it
+
+### Fixed
+
+- A slightly jittery click on an object in the editor no longer moves it onto the nearest grid position
+
 ## [0.7.0] - 2026-12-02
 
 Feature release on top of 0.6.0: Checkmk labels and object captions in

@@ -40,6 +40,19 @@
       <rect width="100%" height="100%" :fill="`url(#grid-${snapGrid})`" />
     </svg>
 
+    <!-- Alignment guides while dragging: % positions like the objects, so
+             they stay crisp and on the anchors when the canvas stretches. -->
+    <div
+      v-if="alignGuides.vertical"
+      class="orb-canvas__guide orb-canvas__guide--vertical"
+      :style="guideStyle(alignGuides.vertical, 'vertical')"
+    />
+    <div
+      v-if="alignGuides.horizontal"
+      class="orb-canvas__guide orb-canvas__guide--horizontal"
+      :style="guideStyle(alignGuides.horizontal, 'horizontal')"
+    />
+
     <!-- Marquee (rubber-band) selection rectangle -->
     <div
       v-if="marqueeVisible"
@@ -191,6 +204,7 @@ import { useMarquee } from '@/composables/useMarquee'
 import { useObjectHoverMenu } from '@/composables/useObjectHoverMenu'
 import { useSettingsStore } from '@/stores/settings'
 import type { BoardConfig, BoardObject as BoardObjectType, ObjectState } from '@/types/api'
+import { type AlignResult, type Guide, NO_ALIGNMENT, alignToObjects } from '@/utils/alignmentGuides'
 import { backgroundAssetUrl } from '@/utils/assetUrl'
 import { GADGET_DEFAULT_SIZE } from '@/utils/gadget'
 import { type GroupMember, applyGroupDelta, collectGroupMembers } from '@/utils/groupDrag'
@@ -286,6 +300,29 @@ const _didMove = ref(false)
 const localDragPositions = reactive<Record<string, { x: number; y: number }>>({})
 // Other selected objects that move together with the grabbed one (group drag).
 let _groupMembers: GroupMember[] = []
+// Anchors of the objects the dragged one can align to (not itself, not lines,
+// not other members of a group drag), collected once per drag.
+let _alignTargets: { x: number; y: number }[] = []
+// Reach of the alignment snap in screen pixels, so it feels the same at any
+// window size; converted to board units per axis while dragging.
+const GUIDE_SNAP_PX = 6
+const alignGuides = ref<AlignResult>(NO_ALIGNMENT)
+
+function guideStyle(guide: Guide, axis: 'vertical' | 'horizontal') {
+  const w = canvasWidth.value || 1
+  const h = canvasHeight.value || 1
+  return axis === 'vertical'
+    ? {
+        left: `${(guide.at / w) * 100}%`,
+        top: `${(guide.from / h) * 100}%`,
+        height: `${((guide.to - guide.from) / h) * 100}%`
+      }
+    : {
+        top: `${(guide.at / h) * 100}%`,
+        left: `${(guide.from / w) * 100}%`,
+        width: `${((guide.to - guide.from) / w) * 100}%`
+      }
+}
 
 // Rubber-band (marquee) selection on empty canvas in edit mode. Coords are
 // viewport px relative to the canvas element; the pointer id stays local for
@@ -734,6 +771,11 @@ function onObjectPointerDown(event: PointerEvent, obj: BoardObjectType) {
     o.y
   ])
   for (const m of _groupMembers) localDragPositions[m.id] = { x: m.init[0], y: m.init[1] }
+  const moving = new Set([obj.id, ..._groupMembers.map((m) => m.id)])
+  _alignTargets = props.config.objects
+    .filter((o) => o.type !== 'line' && !moving.has(o.id))
+    .map((o) => ({ x: o.x, y: o.y }))
+  alignGuides.value = NO_ALIGNMENT
 }
 
 function onGraphResizeStart(event: PointerEvent, obj: BoardObjectType) {
@@ -788,11 +830,20 @@ function onCanvasPointerMove(event: PointerEvent) {
   if (!id || !canvasEl.value) return
   const rect = canvasEl.value.getBoundingClientRect()
   const cursorNative = viewportToNative(event.clientX - rect.left, event.clientY - rect.top, rect)
-  const x = Math.max(0, _snap(Math.round(cursorNative.x - _dragOffX.value)))
-  const y = Math.max(0, _snap(Math.round(cursorNative.y - _dragOffY.value)))
+  const rawX = Math.round(cursorNative.x - _dragOffX.value)
+  const rawY = Math.round(cursorNative.y - _dragOffY.value)
+  // Aligning with another object wins over the grid; Alt drags freely of it.
+  const reach = viewportToNative(GUIDE_SNAP_PX, GUIDE_SNAP_PX, rect)
+  const align = event.altKey
+    ? NO_ALIGNMENT
+    : alignToObjects({ x: rawX, y: rawY }, _alignTargets, reach)
+  const x = Math.max(0, align.x ?? _snap(rawX))
+  const y = Math.max(0, align.y ?? _snap(rawY))
   if (
     !_didMove.value &&
-    (Math.abs(x - _dragInitX.value) > 4 || Math.abs(y - _dragInitY.value) > 4)
+    // Measured on the unsnapped position, so a jittery click on an object near
+    // a guide or grid line does not count as a move and pull it there.
+    (Math.abs(rawX - _dragInitX.value) > 4 || Math.abs(rawY - _dragInitY.value) > 4)
   ) {
     _didMove.value = true
     if (_dragPointerId.value !== null && canvasEl.value) {
@@ -805,6 +856,7 @@ function onCanvasPointerMove(event: PointerEvent) {
     emit('object-drag-start', id)
   }
   localDragPositions[id] = { x, y }
+  alignGuides.value = _didMove.value ? align : NO_ALIGNMENT
   if (_groupMembers.length) {
     const moves = applyGroupDelta(_groupMembers, [x - _dragInitX.value, y - _dragInitY.value], 0)
     for (const [mid, [mx, my]] of moves) localDragPositions[mid] = { x: mx, y: my }
@@ -865,6 +917,8 @@ function onCanvasPointerUp(event: PointerEvent) {
   const id = _dragId.value
   _dragId.value = null
   _dragObj.value = null
+  alignGuides.value = NO_ALIGNMENT
+  _alignTargets = []
   _dragPointerId.value = null
 
   if (!id) {
@@ -1168,6 +1222,22 @@ defineExpose({
 
 .orb-canvas--pannable {
   cursor: grab;
+}
+
+.orb-canvas__guide {
+  position: absolute;
+  z-index: 101;
+  pointer-events: none;
+}
+
+.orb-canvas__guide--vertical {
+  width: 0;
+  border-left: 1px dashed #f43f5e;
+}
+
+.orb-canvas__guide--horizontal {
+  height: 0;
+  border-top: 1px dashed #f43f5e;
 }
 
 .orb-canvas__grid {
