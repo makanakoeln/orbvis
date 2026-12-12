@@ -871,13 +871,18 @@ const customIconStyle = computed(() => {
   // the largest side. An explicit image_size must also scale small images up,
   // so fit them into that square while keeping their aspect. Otherwise
   // (host/service with custom icon) keep the square slot the state ring expects.
+  // The base reset caps every <img> at max-width: 100% of its parent; on the
+  // canvas that parent is an absolutely positioned wrapper only as wide as the
+  // room left of the board's right edge, so a fixed-size icon near that edge
+  // shrank with the window. A fixed size must stay fixed.
   const base: Record<string, string> =
     props.object.type !== 'image'
-      ? { width: `${props.iconSize}px`, height: `${props.iconSize}px` }
+      ? { width: `${props.iconSize}px`, height: `${props.iconSize}px`, maxWidth: 'none' }
       : props.object.display?.image_size != null
         ? {
             width: `${props.iconSize}px`,
             height: `${props.iconSize}px`,
+            maxWidth: 'none',
             objectFit: 'contain',
             display: 'block'
           }
