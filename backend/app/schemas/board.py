@@ -450,6 +450,9 @@ class BoardObject(BaseModel):
     line_width: int | None = Field(default=None, ge=1, le=20)
     # Which perfdata label to draw at the line midpoint (none/percent/bandwidth/both).
     line_perfdata_label: LinePerfdataLabel = "none"
+    # Perfdata labels without the Checkmk metric title ("Input bandwidth"):
+    # just the value, like NagVis line labels.
+    line_label_hide_metric: bool = False
     # Color the line by inbound/outbound utilization gradient instead of state color.
     line_weather_color: bool = False
     # Inbound metric (rendered left of the midpoint).
@@ -691,6 +694,7 @@ class BoardObjectUpdate(BaseModel):
     line_style: LineStyle | None = None
     line_width: int | None = Field(default=None, ge=1, le=20)
     line_perfdata_label: LinePerfdataLabel | None = None
+    line_label_hide_metric: bool | None = None
     line_weather_color: bool | None = None
     weathermap_metric: str | None = None
     weathermap_metric_out: str | None = None

@@ -22,6 +22,7 @@ from app.services.perfometer_service import (
     _format_si,
     _metric_color,
     _parse_perf_data,
+    _perfometer_result,
     _PluginData,
     _RawMetric,
     _resolve_bound,
@@ -379,3 +380,23 @@ class TestMetricTitles:
 
     def test_empty_perfdata_returns_empty(self) -> None:
         assert metric_titles("", "check_mk-cpu_loads") == {}
+
+
+class TestPerfometerResultParts:
+    """The label keeps the metric titles; values carries the bare values in
+    the same order for compact renderers (line labels)."""
+
+    def test_bidirectional_parts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        titles = {"if_in_bps": "Input bandwidth", "if_out_bps": "Output bandwidth"}
+        monkeypatch.setattr("app.services.perfometer_service._metric_title", titles.get)
+        result = _perfometer_result(
+            [("if_in_bps", "93.87 kbit/s"), ("if_out_bps", "38.87 kbit/s")], [], [1.0, 0.5]
+        )
+        assert result.label == "Input bandwidth 93.87 kbit/s / Output bandwidth 38.87 kbit/s"
+        assert result.values == ["93.87 kbit/s", "38.87 kbit/s"]
+
+    def test_missing_side_keeps_parts_aligned(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.services.perfometer_service._metric_title", lambda _n: "")
+        result = _perfometer_result([None, ("if_out_bps", "38.87 kbit/s")], [], [])
+        assert result.label == "38.87 kbit/s"
+        assert result.values == ["38.87 kbit/s"]

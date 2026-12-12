@@ -34,6 +34,9 @@ class PerfometerResult:
     pcts: list[
         float
     ]  # raw side percentages: [pct] simple, [left, right] bi, [lower, upper] stacked
+    # Per part of ``label`` (split on " / "): the formatted value without the
+    # metric title. Lets compact renderers such as line labels drop the title.
+    values: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -540,20 +543,38 @@ def _fmt_value(name: str, m: _RawMetric, units: dict[str, RegisteredUnit]) -> st
     return _trim(f"{v:.2f}") + unit
 
 
-def _label_from_segments(
+def _label_part(
     perf: object,
     metrics: dict[str, _RawMetric],
     units: dict[str, RegisteredUnit],
-) -> str:
+) -> tuple[str, str] | None:
+    """(metric name, formatted value) of the first present segment metric."""
     names = _get_segment_names(getattr(perf, "segments", ()))
     present = [n for n in names if n in metrics]
     if not present:
-        return ""
-    value = _fmt_value(present[0], metrics[present[0]], units)
+        return None
+    return present[0], _fmt_value(present[0], metrics[present[0]], units)
+
+
+def _perfometer_result(
+    parts: list[tuple[str, str] | None],
+    rows: list[list[PerfometerSegment]],
+    pcts: list[float],
+) -> PerfometerResult:
+    present = [p for p in parts if p is not None]
+    return PerfometerResult(
+        label=" / ".join(_titled(name, value) for name, value in present),
+        rows=rows,
+        pcts=pcts,
+        values=[value for _, value in present],
+    )
+
+
+def _titled(name: str, value: str) -> str:
     # Prepend the CMK metric title ("RAM usage 53.88 %") so consumers don't
     # have to reach back into the metric registry to label the value. Falls
     # back to just the value when the title isn't registered.
-    title = _metric_title(present[0])
+    title = _metric_title(name)
     return f"{title} {value}".strip() if title else value
 
 
@@ -627,23 +648,20 @@ def compute_perfometer(perf_data_str: str, check_command: str) -> PerfometerResu
             if simple is None:
                 continue
             row, pct = simple
-            return PerfometerResult(
-                label=_label_from_segments(perf_def, metrics, plugins.units),
-                rows=[row],
-                pcts=[pct],
-            )
+            return _perfometer_result([_label_part(perf_def, metrics, plugins.units)], [row], [pct])
 
         if isinstance(perf_def, pf_api.Bidirectional):
             bi = _compute_bidirectional_row(perf_def, metrics, plugins.colors)
             if bi is None:
                 continue
             row, left_pct, right_pct = bi
-            left_label = _label_from_segments(perf_def.left, metrics, plugins.units)
-            right_label = _label_from_segments(perf_def.right, metrics, plugins.units)
-            return PerfometerResult(
-                label=" / ".join(filter(None, [left_label, right_label])),
-                rows=[row],
-                pcts=[left_pct, right_pct],
+            return _perfometer_result(
+                [
+                    _label_part(perf_def.left, metrics, plugins.units),
+                    _label_part(perf_def.right, metrics, plugins.units),
+                ],
+                [row],
+                [left_pct, right_pct],
             )
 
         if isinstance(perf_def, pf_api.Stacked):
@@ -656,15 +674,12 @@ def compute_perfometer(perf_data_str: str, check_command: str) -> PerfometerResu
                         rows.append(simple[0])
                         pcts.append(simple[1])
             if rows:
-                labels = []
-                for part in (perf_def.lower, perf_def.upper):
-                    if _perfometer_matches(part, metrics):
-                        labels.append(_label_from_segments(part, metrics, plugins.units))
-                return PerfometerResult(
-                    label=" / ".join(filter(None, labels)),
-                    rows=rows,
-                    pcts=pcts,
-                )
+                parts = [
+                    _label_part(part, metrics, plugins.units)
+                    for part in (perf_def.lower, perf_def.upper)
+                    if _perfometer_matches(part, metrics)
+                ]
+                return _perfometer_result(parts, rows, pcts)
 
     return None
 

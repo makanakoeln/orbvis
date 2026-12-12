@@ -41,6 +41,8 @@ class PerfometerResultOut(BaseModel):
     label: str
     rows: list[list[PerfometerSegmentOut]]
     pcts: list[float]
+    # Aligned with the " / " parts of ``label``: value without metric title.
+    values: list[str] = []
 
 
 @router.get("/metrics/perfometer", response_model=PerfometerResultOut | None)
@@ -81,6 +83,7 @@ async def get_perfometer(
             for row in result.rows
         ],
         pcts=result.pcts,
+        values=result.values,
     )
 
 
