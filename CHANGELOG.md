@@ -4,6 +4,12 @@ All notable changes to OrbVis are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Radar boards now scroll when they hold more cards than fit the window; the cards below the fold used to be cut off
+
 ## [0.7.0] - 2026-12-02
 
 Feature release on top of 0.6.0: Checkmk labels and object captions in
