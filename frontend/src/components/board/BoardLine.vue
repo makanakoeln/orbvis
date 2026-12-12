@@ -125,9 +125,9 @@
              at 25% / 75% along the line. -->
     <g v-if="wmLabelAnchors && wmLabelIn" pointer-events="none">
       <rect
-        :x="wmLabelAnchors.inX - _labelBoxWidth(wmLabelIn) / 2"
+        :x="wmLabelAnchors.inX - labelBoxWidthIn / 2"
         :y="wmLabelAnchors.inY - 10"
-        :width="_labelBoxWidth(wmLabelIn)"
+        :width="labelBoxWidthIn"
         height="20"
         rx="3"
         fill="white"
@@ -135,6 +135,7 @@
         stroke-width="1.5"
       />
       <text
+        ref="wmTextInEl"
         :x="wmLabelAnchors.inX"
         :y="wmLabelAnchors.inY"
         text-anchor="middle"
@@ -147,9 +148,9 @@
     </g>
     <g v-if="wmLabelAnchors && wmLabelOut" pointer-events="none">
       <rect
-        :x="wmLabelAnchors.outX - _labelBoxWidth(wmLabelOut) / 2"
+        :x="wmLabelAnchors.outX - labelBoxWidthOut / 2"
         :y="wmLabelAnchors.outY - 10"
-        :width="_labelBoxWidth(wmLabelOut)"
+        :width="labelBoxWidthOut"
         height="20"
         rx="3"
         fill="white"
@@ -157,6 +158,7 @@
         stroke-width="1.5"
       />
       <text
+        ref="wmTextOutEl"
         :x="wmLabelAnchors.outX"
         :y="wmLabelAnchors.outY"
         text-anchor="middle"
@@ -243,7 +245,7 @@
 </template>
 
 <script setup lang="ts">
-import { type Ref, computed, inject, ref } from 'vue'
+import { type Ref, computed, inject, onMounted, ref, watch } from 'vue'
 
 import { useMetricUnits } from '@/composables/useMetricUnits'
 import { splitPerfometerLabel, usePerfometer } from '@/composables/usePerfometer'
@@ -570,12 +572,6 @@ const wmLabelAnchors = computed(() => {
   }
 })
 
-// Approximate label-box width from character count. Used to size the
-// background rect under each weathermap label without measuring real text.
-function _labelBoxWidth(label: string): number {
-  return Math.max(40, label.length * 7 + 14)
-}
-
 // Per-utilization color gradient state — driven by inbound/outbound metrics
 // when weather coloring is on. Even when off, these still feed the perfdata
 // labels (which can be enabled independently).
@@ -668,6 +664,40 @@ function _fmtLabel(
 
 const wmLabelIn = computed(() => _fmtLabel(wmMetricIn.value, cmkSplit.value[0], cmkPcts.value[0]))
 const wmLabelOut = computed(() => _fmtLabel(wmMetricOut.value, cmkSplit.value[1], cmkPcts.value[1]))
+// Perfdata label boxes hug the drawn text: measure the rendered <text> and add
+// a fixed padding per side. Until the first measurement, or without layout
+// (jsdom), fall back to the character-count estimate.
+const LABEL_BOX_PAD = 6
+const wmTextInEl = ref<SVGTextElement | null>(null)
+const wmTextOutEl = ref<SVGTextElement | null>(null)
+const wmTextWidths = ref<[number | null, number | null]>([null, null])
+
+function _textWidth(el: SVGTextElement | null): number | null {
+  if (!el || typeof el.getComputedTextLength !== 'function') return null
+  const w = el.getComputedTextLength()
+  return w > 0 ? w : null
+}
+
+function _measureLabels(): void {
+  wmTextWidths.value = [_textWidth(wmTextInEl.value), _textWidth(wmTextOutEl.value)]
+}
+
+function _labelBoxWidth(label: string, measured: number | null): number {
+  if (measured !== null) return Math.ceil(measured) + 2 * LABEL_BOX_PAD
+  return Math.max(40, label.length * 7 + 14)
+}
+
+const labelBoxWidthIn = computed(() => _labelBoxWidth(wmLabelIn.value, wmTextWidths.value[0]))
+const labelBoxWidthOut = computed(() => _labelBoxWidth(wmLabelOut.value, wmTextWidths.value[1]))
+
+// Re-measure after the DOM shows a new label text, and once the web fonts are
+// in (the first measurement may still use the fallback font).
+watch([wmLabelIn, wmLabelOut], _measureLabels, { flush: 'post' })
+onMounted(() => {
+  _measureLabels()
+  void document.fonts?.ready.then(_measureLabels)
+})
+
 // Fallback: a single value below the midpoint when neither in/out has a real
 // metric to render but the mode is non-none — used as a state hint.
 const wmLabelSingle = computed(() => {
