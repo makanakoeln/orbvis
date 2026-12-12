@@ -1318,7 +1318,7 @@ import CmkBreadcrumb from '@/components/cmk/CmkBreadcrumb.vue'
 import CmkButton from '@/components/cmk/CmkButton'
 
 import { boardsApi, connectionsApi } from '@/api/client'
-import { useBoardEditor } from '@/composables/useBoardEditor'
+import { type LineDragMode, useBoardEditor } from '@/composables/useBoardEditor'
 import { useBoardFabMenus } from '@/composables/useBoardFabMenus'
 import { useBoardFullscreen } from '@/composables/useBoardFullscreen'
 import { useBoardRotation } from '@/composables/useBoardRotation'
@@ -1345,8 +1345,6 @@ import { resolveTemplate } from '@/utils/template'
 import CmkLoading from '@/vendor/cmk/components/CmkLoading.vue'
 import usei18n from '@/vendor/cmk/lib/i18n'
 import useClickOutside from '@/vendor/cmk/lib/useClickOutside'
-
-type LineDragMode = 'move' | 'start' | 'end' | 'mid'
 
 const { _t } = usei18n()
 const toast = useToast()
@@ -1549,7 +1547,14 @@ function onObjectDuplicate(obj: BoardObject) {
 }
 
 function onObjectStraighten(obj: BoardObject) {
-  void editor.updateObjectProperties(obj.id, { mid_x: null, mid_y: null })
+  void editor.updateObjectProperties(obj.id, {
+    mid_x: null,
+    mid_y: null,
+    start_bend_x: null,
+    start_bend_y: null,
+    end_bend_x: null,
+    end_bend_y: null
+  })
 }
 
 function onObjectDetach(obj: BoardObject) {

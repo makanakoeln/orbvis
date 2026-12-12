@@ -381,6 +381,12 @@ export interface BoardObject {
   // Optional line bend; null ⇒ geometric midpoint of the two endpoints.
   mid_x?: number | null
   mid_y?: number | null
+  // Optional extra bend per half (start → start bend → mid → end bend → end);
+  // only drawn while mid_x/mid_y is set.
+  start_bend_x?: number | null
+  start_bend_y?: number | null
+  end_bend_x?: number | null
+  end_bend_y?: number | null
   // Sticky connectors: a bound endpoint follows the referenced object's position.
   start_ref?: string | null
   end_ref?: string | null

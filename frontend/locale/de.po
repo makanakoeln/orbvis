@@ -1389,8 +1389,8 @@ msgstr "Keine Checkmk-URL konfiguriert"
 msgid "Edit properties"
 msgstr "Eigenschaften bearbeiten"
 
-msgid "Remove bend"
-msgstr "Knick entfernen"
+msgid "Remove bends"
+msgstr "Knicke entfernen"
 
 msgid "Duplicate"
 msgstr "Duplizieren"

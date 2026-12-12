@@ -34,49 +34,45 @@
              midpoint arrowhead base, mirroring NagVis' two-segment rendering
              so the stroke doesn't run through the meeting arrows. -->
     <template v-if="isArrowInward && inwardSegments">
-      <line
+      <polyline
         v-if="lineColorBorder && !useWeatherColor"
-        :x1="x1"
-        :y1="y1"
-        :x2="inwardSegments.leftX"
-        :y2="inwardSegments.leftY"
+        :points="inwardSegments.left"
+        fill="none"
         :stroke="lineColorBorder"
         :stroke-width="strokeWidthBorder"
         stroke-linecap="round"
+        stroke-linejoin="round"
         :stroke-dasharray="dashArray"
         pointer-events="none"
       />
-      <line
+      <polyline
         v-if="lineColorBorder && !useWeatherColor"
-        :x1="x2"
-        :y1="y2"
-        :x2="inwardSegments.rightX"
-        :y2="inwardSegments.rightY"
+        :points="inwardSegments.right"
+        fill="none"
         :stroke="lineColorBorder"
         :stroke-width="strokeWidthBorder"
         stroke-linecap="round"
+        stroke-linejoin="round"
         :stroke-dasharray="dashArray"
         pointer-events="none"
       />
-      <line
-        :x1="x1"
-        :y1="y1"
-        :x2="inwardSegments.leftX"
-        :y2="inwardSegments.leftY"
+      <polyline
+        :points="inwardSegments.left"
+        fill="none"
         :stroke="fillStroke"
         :stroke-width="strokeWidth"
         stroke-linecap="round"
+        stroke-linejoin="round"
         :stroke-dasharray="dashArray"
         pointer-events="none"
       />
-      <line
-        :x1="x2"
-        :y1="y2"
-        :x2="inwardSegments.rightX"
-        :y2="inwardSegments.rightY"
+      <polyline
+        :points="inwardSegments.right"
+        fill="none"
         :stroke="fillStroke"
         :stroke-width="strokeWidth"
         stroke-linecap="round"
+        stroke-linejoin="round"
         :stroke-dasharray="dashArray"
         pointer-events="none"
       />
@@ -238,6 +234,36 @@
         style="cursor: grab"
         @mousedown.prevent.stop="$emit('line-drag-start', $event, 'mid')"
       />
+      <!-- Short hint while a dragged bend sits on an exact right angle or
+           straight run: a small square corner or a half circle. -->
+      <path
+        v-for="mark in angleMarks"
+        :key="mark.key"
+        class="orb-line__angle-mark"
+        :d="mark.d"
+        fill="#3b82f6"
+        fill-opacity="0.15"
+        stroke="#3b82f6"
+        stroke-width="1.5"
+        pointer-events="none"
+      />
+      <!-- One extra bend per half, offered once the line has a mid bend. -->
+      <template v-if="hasMid">
+        <circle
+          v-for="b in extraBendHandles"
+          :key="b.mode"
+          :cx="b.x"
+          :cy="b.y"
+          r="5"
+          :fill="b.set ? '#3b82f6' : 'white'"
+          fill-opacity="0.85"
+          stroke="#3b82f6"
+          stroke-width="1.5"
+          style="cursor: grab"
+          :data-bend="b.mode"
+          @mousedown.prevent.stop="$emit('line-drag-start', $event, b.mode)"
+        />
+      </template>
     </template>
   </g>
 </template>
@@ -245,6 +271,7 @@
 <script setup lang="ts">
 import { type Ref, computed, inject, ref } from 'vue'
 
+import type { LineDragMode } from '@/composables/useBoardEditor'
 import { useMetricUnits } from '@/composables/useMetricUnits'
 import { splitPerfometerLabel, usePerfometer } from '@/composables/usePerfometer'
 import type { BoardObject, ObjectState } from '@/types/api'
@@ -264,6 +291,11 @@ const props = defineProps<{
     y2: number
     mid_x?: number | null
     mid_y?: number | null
+    start_bend_x?: number | null
+    start_bend_y?: number | null
+    end_bend_x?: number | null
+    end_bend_y?: number | null
+    angle_marks?: { at: 'mid' | 'start_bend' | 'end_bend'; angle: 90 | 180 }[]
   }
   // Resolved positions for endpoints bound to an object (sticky connectors).
   // An active drag still wins so the operator sees the endpoint move.
@@ -274,7 +306,7 @@ const props = defineProps<{
 }>()
 
 defineEmits<{
-  'line-drag-start': [event: MouseEvent, mode: 'move' | 'start' | 'end' | 'mid']
+  'line-drag-start': [event: MouseEvent, mode: LineDragMode]
   'context-menu': [event: MouseEvent]
   'line-click': []
   hover: [event: MouseEvent]
@@ -328,6 +360,49 @@ const midY = computed(() =>
   hasMid.value ? rawMidY.value! * canvasScale.value.sy : (y1.value + y2.value) / 2
 )
 
+type Point = { x: number; y: number }
+
+// Extra bends, one per half, only count while the line has a mid bend: the mid
+// point keeps carrying the caption, the in/out split and the inward arrows.
+function _extraBend(key: 'start' | 'end'): Point | null {
+  if (!hasMid.value) return null
+  const d = props.dragCoords
+  const o = props.object
+  const bx = key === 'start' ? (d?.start_bend_x ?? o.start_bend_x) : (d?.end_bend_x ?? o.end_bend_x)
+  const by = key === 'start' ? (d?.start_bend_y ?? o.start_bend_y) : (d?.end_bend_y ?? o.end_bend_y)
+  if (bx == null || by == null) return null
+  return { x: bx * canvasScale.value.sx, y: by * canvasScale.value.sy }
+}
+const startBend = computed(() => _extraBend('start'))
+const endBend = computed(() => _extraBend('end'))
+
+// The neighbour of each endpoint along the line: where its segment, handle
+// nudge and arrowhead point to.
+const startNext = computed<Point>(
+  () =>
+    startBend.value ??
+    (hasMid.value ? { x: midX.value, y: midY.value } : { x: x2.value, y: y2.value })
+)
+const endPrev = computed<Point>(
+  () =>
+    endBend.value ??
+    (hasMid.value ? { x: midX.value, y: midY.value } : { x: x1.value, y: y1.value })
+)
+
+// Inner points between the two endpoints, in drawing order.
+const innerPoints = computed<Point[]>(() => {
+  if (!hasMid.value) return []
+  const pts: Point[] = []
+  if (startBend.value) pts.push(startBend.value)
+  pts.push({ x: midX.value, y: midY.value })
+  if (endBend.value) pts.push(endBend.value)
+  return pts
+})
+
+function _pointList(pts: Point[]): string {
+  return pts.map((p) => `${p.x},${p.y}`).join(' ')
+}
+
 function _halfTowardMid(fromX: number, fromY: number): { ux: number; uy: number; len: number } {
   const dx = midX.value - fromX
   const dy = midY.value - fromY
@@ -335,8 +410,69 @@ function _halfTowardMid(fromX: number, fromY: number): { ux: number; uy: number;
   if (len < 1) return { ux: 0, uy: 0, len: 0 }
   return { ux: dx / len, uy: dy / len, len }
 }
-const half1 = computed(() => _halfTowardMid(x1.value, y1.value))
-const half2 = computed(() => _halfTowardMid(x2.value, y2.value))
+// The segment that reaches the mid point on each half (from the extra bend
+// when there is one) — the inward arrows and in/out labels ride on it.
+const half1 = computed(() =>
+  _halfTowardMid(startBend.value?.x ?? x1.value, startBend.value?.y ?? y1.value)
+)
+const half2 = computed(() =>
+  _halfTowardMid(endBend.value?.x ?? x2.value, endBend.value?.y ?? y2.value)
+)
+
+// Angle hints for the bends on an exact angle during a drag
+// (see useBoardEditor._bendAngles).
+const ANGLE_MARK_SIZE = 28
+type AngleMark = { at: 'mid' | 'start_bend' | 'end_bend'; angle: 90 | 180 }
+const angleMarks = computed(() =>
+  (props.dragCoords?.angle_marks ?? []).flatMap((mark) => {
+    const drawn = _angleMark(mark)
+    return drawn ? [drawn] : []
+  })
+)
+function _angleMark(mark: AngleMark): { key: string; d: string } | null {
+  if (!hasMid.value) return null
+  const mid = { x: midX.value, y: midY.value }
+  const start = { x: x1.value, y: y1.value }
+  const end = { x: x2.value, y: y2.value }
+  const [v, a, b] =
+    mark.at === 'mid'
+      ? [mid, startBend.value ?? start, endBend.value ?? end]
+      : mark.at === 'start_bend'
+        ? [startBend.value, start, mid]
+        : [endBend.value, mid, end]
+  if (!v) return null
+  const unit = (p: Point) => {
+    const len = Math.hypot(p.x - v.x, p.y - v.y)
+    return len < 1 ? null : { x: (p.x - v.x) / len, y: (p.y - v.y) / len }
+  }
+  const ua = unit(a)
+  const ub = unit(b)
+  if (!ua || !ub) return null
+  const r = ANGLE_MARK_SIZE
+  const pa = { x: v.x + ua.x * r, y: v.y + ua.y * r }
+  const pb = { x: v.x + ub.x * r, y: v.y + ub.y * r }
+  const d =
+    mark.angle === 90
+      ? `M${v.x},${v.y} L${pa.x},${pa.y} L${pa.x + ub.x * r},${pa.y + ub.y * r} L${pb.x},${pb.y} Z`
+      : `M${pa.x},${pa.y} A${r},${r} 0 0 1 ${pb.x},${pb.y} Z`
+  return { key: `${mark.at}-${mark.angle}`, d }
+}
+
+// Handles for the extra bends: filled on a set bend, hollow halfway between
+// the mid bend and the endpoint until dragged.
+const extraBendHandles = computed(() =>
+  (
+    [
+      ['start_bend', startBend.value, x1.value, y1.value],
+      ['end_bend', endBend.value, x2.value, y2.value]
+    ] as const
+  ).map(([mode, bend, ex, ey]) => ({
+    mode,
+    set: bend != null,
+    x: bend?.x ?? (midX.value + ex) / 2,
+    y: bend?.y ?? (midY.value + ey) / 2
+  }))
+)
 
 // Bound-endpoint handles are nudged ~18px inward along the line so they clear
 // the connected icon; unbound handles sit exactly on the endpoint.
@@ -357,22 +493,10 @@ function _nudge(
   return { x: px + (dx / len) * d, y: py + (dy / len) * d }
 }
 const handle1 = computed(() =>
-  _nudge(
-    x1.value,
-    y1.value,
-    hasMid.value ? midX.value : x2.value,
-    hasMid.value ? midY.value : y2.value,
-    startBound.value
-  )
+  _nudge(x1.value, y1.value, startNext.value.x, startNext.value.y, startBound.value)
 )
 const handle2 = computed(() =>
-  _nudge(
-    x2.value,
-    y2.value,
-    hasMid.value ? midX.value : x1.value,
-    hasMid.value ? midY.value : y1.value,
-    endBound.value
-  )
+  _nudge(x2.value, y2.value, endPrev.value.x, endPrev.value.y, endBound.value)
 )
 
 const lineColor = computed(() => props.object.line_color ?? stateColor(props.state?.state))
@@ -442,51 +566,31 @@ const trimmedStart = computed(() => {
   const p = _trimPoint(
     x1.value,
     y1.value,
-    hasMid.value ? midX.value : x2.value,
-    hasMid.value ? midY.value : y2.value,
+    startNext.value.x,
+    startNext.value.y,
     startTrimDist.value
   )
   return { x1: p.x, y1: p.y }
 })
 const trimmedEnd = computed(() => {
-  const p = _trimPoint(
-    x2.value,
-    y2.value,
-    hasMid.value ? midX.value : x1.value,
-    hasMid.value ? midY.value : y1.value,
-    endTrimDist.value
-  )
+  const p = _trimPoint(x2.value, y2.value, endPrev.value.x, endPrev.value.y, endTrimDist.value)
   return { x2: p.x, y2: p.y }
 })
 
-const fillPolyline = computed(() => {
+// Stroke, border and hit area all run start → bends → end.
+const linePolyline = computed(() => {
   const s = trimmedStart.value
   const e = trimmedEnd.value
-  const ends = `${s.x1},${s.y1} ${e.x2},${e.y2}`
-  return hasMid.value ? `${s.x1},${s.y1} ${midX.value},${midY.value} ${e.x2},${e.y2}` : ends
+  return _pointList([{ x: s.x1, y: s.y1 }, ...innerPoints.value, { x: e.x2, y: e.y2 }])
 })
-const borderPolyline = computed(() => {
-  const s = trimmedStart.value
-  const e = trimmedEnd.value
-  const ends = `${s.x1},${s.y1} ${e.x2},${e.y2}`
-  return hasMid.value ? `${s.x1},${s.y1} ${midX.value},${midY.value} ${e.x2},${e.y2}` : ends
-})
-const hitPolyline = computed(() => {
-  const s = trimmedStart.value
-  const e = trimmedEnd.value
-  return hasMid.value
-    ? `${s.x1},${s.y1} ${midX.value},${midY.value} ${e.x2},${e.y2}`
-    : `${s.x1},${s.y1} ${e.x2},${e.y2}`
-})
+const fillPolyline = linePolyline
+const borderPolyline = linePolyline
+const hitPolyline = linePolyline
 
-// A head arrow aligns with its own segment: it points away from the bend when
-// one is set, otherwise away from the opposite endpoint.
-const endArrowFrom = computed(() =>
-  hasMid.value ? { x: midX.value, y: midY.value } : { x: x1.value, y: y1.value }
-)
-const startArrowFrom = computed(() =>
-  hasMid.value ? { x: midX.value, y: midY.value } : { x: x2.value, y: y2.value }
-)
+// A head arrow aligns with its own segment: it points away from the nearest
+// bend when one is set, otherwise away from the opposite endpoint.
+const endArrowFrom = endPrev
+const startArrowFrom = startNext
 
 // Dash pattern scales with stroke width — a fixed "6 4" pattern collapses to
 // solid blocks once the line gets thicker than the dash length.
@@ -536,11 +640,19 @@ const inwardSegments = computed(() => {
   const a2 = half2.value
   if (a1.len < inwardArrowLen.value + 3 || a2.len < inwardArrowLen.value + 3) return null
   const back = INWARD_GAP + inwardArrowLen.value
+  const left = { x: midX.value - a1.ux * back, y: midY.value - a1.uy * back }
+  const right = { x: midX.value - a2.ux * back, y: midY.value - a2.uy * back }
   return {
-    leftX: midX.value - a1.ux * back,
-    leftY: midY.value - a1.uy * back,
-    rightX: midX.value - a2.ux * back,
-    rightY: midY.value - a2.uy * back
+    left: _pointList([
+      { x: x1.value, y: y1.value },
+      ...(startBend.value ? [startBend.value] : []),
+      left
+    ]),
+    right: _pointList([
+      { x: x2.value, y: y2.value },
+      ...(endBend.value ? [endBend.value] : []),
+      right
+    ])
   }
 })
 
@@ -676,3 +788,25 @@ const wmLabelSingle = computed(() => {
   return ''
 })
 </script>
+
+<style scoped>
+/* Shown briefly when a bend snaps, then fades out while the drag goes on. */
+.orb-line__angle-mark {
+  animation: orb-line-angle-mark 1.2s ease-out forwards;
+}
+
+@keyframes orb-line-angle-mark {
+  0% {
+    opacity: 0;
+  }
+
+  10%,
+  70% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+</style>

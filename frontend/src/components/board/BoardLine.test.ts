@@ -93,7 +93,7 @@ describe('BoardLine – weather-color gradient', () => {
     })
     const gradId = wrapper.find('linearGradient').attributes('id')
     const lineStroke = wrapper
-      .findAll('line')
+      .findAll('polyline')
       .find((l) => l.attributes('stroke')?.startsWith('url('))
     expect(lineStroke).toBeDefined()
     expect(lineStroke!.attributes('stroke')).toBe(`url(#${gradId})`)
@@ -260,6 +260,182 @@ describe('BoardLine – bend (explicit midpoint)', () => {
       props: { object: makeLineObject(), state: noState, editMode: true }
     })
     expect(wrapper.findAll('circle').length).toBe(3)
+  })
+})
+
+describe('BoardLine – extra bends', () => {
+  // Start (0,0), mid bend (200,200), end (400,0).
+  const bent = { x: 0, y: 0, x2: 400, y2: 0, mid_x: 200, mid_y: 200 }
+
+  function points(wrapper: ReturnType<typeof mount>): string[] {
+    return wrapper.findAll('polyline').at(-1)!.attributes('points')!.trim().split(/\s+/)
+  }
+
+  it('routes the stroke start → start bend → mid → end bend → end', () => {
+    const wrapper = mount(BoardLine, {
+      props: {
+        object: makeLineObject({
+          ...bent,
+          start_bend_x: 0,
+          start_bend_y: 200,
+          end_bend_x: 400,
+          end_bend_y: 200
+        }),
+        state: noState,
+        editMode: false
+      }
+    })
+    expect(points(wrapper)).toEqual(['0,0', '0,200', '200,200', '400,200', '400,0'])
+  })
+
+  it('draws a single extra bend on its own half only', () => {
+    const wrapper = mount(BoardLine, {
+      props: {
+        object: makeLineObject({ ...bent, end_bend_x: 400, end_bend_y: 200 }),
+        state: noState,
+        editMode: false
+      }
+    })
+    expect(points(wrapper)).toEqual(['0,0', '200,200', '400,200', '400,0'])
+  })
+
+  it('ignores extra bends while the line has no mid bend', () => {
+    const wrapper = mount(BoardLine, {
+      props: {
+        object: makeLineObject({ x: 0, y: 0, x2: 400, y2: 0, start_bend_x: 0, start_bend_y: 200 }),
+        state: noState,
+        editMode: false
+      }
+    })
+    expect(points(wrapper)).toEqual(['0,0', '400,0'])
+  })
+
+  it('aims the end arrow along the segment from the end bend', () => {
+    const wrapper = mount(BoardLine, {
+      props: {
+        object: makeLineObject({
+          ...bent,
+          end_bend_x: 400,
+          end_bend_y: 200,
+          line_style: 'arrow_end'
+        }),
+        state: noState,
+        editMode: false
+      }
+    })
+    // The segment from (400,200) to (400,0) points straight up: both base
+    // corners of the arrowhead sit below its tip, left and right of x = 400.
+    const [tip, b1, b2] = wrapper
+      .find('polygon')
+      .attributes('points')!
+      .trim()
+      .split(/\s+/)
+      .map((p) => p.split(',').map(Number))
+    expect(tip).toEqual([400, 0])
+    expect(b1![1]).toBeGreaterThan(0)
+    expect(b2![1]).toBeGreaterThan(0)
+    expect(b1![0]! + b2![0]!).toBeCloseTo(800)
+  })
+
+  it('runs the inward half-lines through the extra bends', () => {
+    const wrapper = mount(BoardLine, {
+      props: {
+        object: makeLineObject({
+          ...bent,
+          start_bend_x: 0,
+          start_bend_y: 200,
+          line_style: 'arrow_inward'
+        }),
+        state: noState,
+        editMode: false
+      }
+    })
+    const halves = wrapper
+      .findAll('polyline')
+      .slice(1)
+      .map((p) => p.attributes('points')!.trim().split(/\s+/))
+    expect(halves[0]!.slice(0, 2)).toEqual(['0,0', '0,200'])
+    expect(halves[1]![0]).toBe('400,0')
+  })
+
+  function angleMark(angle: 90 | 180) {
+    const wrapper = mount(BoardLine, {
+      props: {
+        object: makeLineObject(bent),
+        state: noState,
+        editMode: true,
+        dragCoords: { ...bent, angle_marks: [{ at: 'mid', angle }] }
+      }
+    })
+    return wrapper.find('path.orb-line__angle-mark')
+  }
+
+  it('draws a small square at a bend snapped to a right angle', () => {
+    // Mid (200,200) between start (0,0) and end (400,0): 28 px toward each.
+    const d = angleMark(90).attributes('d')!
+    expect(d.startsWith('M200,200 L')).toBe(true)
+    expect(d.endsWith('Z')).toBe(true)
+    expect(d).not.toContain('A')
+  })
+
+  it('draws a half circle at a bend snapped to a straight run', () => {
+    expect(angleMark(180).attributes('d')).toContain(' A28,28 0 0 1 ')
+  })
+
+  it('draws one hint per bend on an exact angle', () => {
+    const wrapper = mount(BoardLine, {
+      props: {
+        object: makeLineObject({ ...bent, start_bend_x: 0, start_bend_y: 200 }),
+        state: noState,
+        editMode: true,
+        dragCoords: {
+          ...bent,
+          start_bend_x: 0,
+          start_bend_y: 200,
+          angle_marks: [
+            { at: 'start_bend', angle: 90 },
+            { at: 'mid', angle: 180 }
+          ]
+        }
+      }
+    })
+    const marks = wrapper.findAll('path.orb-line__angle-mark').map((m) => m.attributes('d')!)
+    expect(marks).toHaveLength(2)
+    expect(marks[0]!.startsWith('M0,200 L')).toBe(true)
+  })
+
+  it('draws no angle hint while the bend is not snapped', () => {
+    const wrapper = mount(BoardLine, {
+      props: { object: makeLineObject(bent), state: noState, editMode: true, dragCoords: bent }
+    })
+    expect(wrapper.find('path.orb-line__angle-mark').exists()).toBe(false)
+  })
+
+  it('offers no extra bend handles on a straight line', () => {
+    const wrapper = mount(BoardLine, {
+      props: { object: makeLineObject(), state: noState, editMode: true }
+    })
+    expect(wrapper.findAll('circle[data-bend]').length).toBe(0)
+  })
+
+  it('offers a hollow handle per half once the line has a mid bend', async () => {
+    const wrapper = mount(BoardLine, {
+      props: {
+        object: makeLineObject({ ...bent, end_bend_x: 350, end_bend_y: 150 }),
+        state: noState,
+        editMode: true
+      }
+    })
+    const handles = wrapper.findAll('circle[data-bend]')
+    expect(handles.map((h) => h.attributes('data-bend'))).toEqual(['start_bend', 'end_bend'])
+    // Unset: hollow, halfway between start and mid bend. Set: filled, on the bend.
+    expect([handles[0]!.attributes('cx'), handles[0]!.attributes('cy')]).toEqual(['100', '100'])
+    expect(handles[0]!.attributes('fill')).toBe('white')
+    expect([handles[1]!.attributes('cx'), handles[1]!.attributes('cy')]).toEqual(['350', '150'])
+    expect(handles[1]!.attributes('fill')).toBe('#3b82f6')
+
+    await handles[0]!.trigger('mousedown')
+    expect(wrapper.emitted('line-drag-start')![0]![1]).toBe('start_bend')
   })
 })
 

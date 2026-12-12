@@ -187,6 +187,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 
+import type { LineDragMode } from '@/composables/useBoardEditor'
 import { useMarquee } from '@/composables/useMarquee'
 import { useObjectHoverMenu } from '@/composables/useObjectHoverMenu'
 import { useSettingsStore } from '@/stores/settings'
@@ -229,6 +230,11 @@ const props = defineProps<{
       y2: number
       mid_x?: number | null
       mid_y?: number | null
+      start_bend_x?: number | null
+      start_bend_y?: number | null
+      end_bend_x?: number | null
+      end_bend_y?: number | null
+      angle_marks?: { at: 'mid' | 'start_bend' | 'end_bend'; angle: 90 | 180 }[]
     }
   >
   selectedObjectId: string | null
@@ -262,11 +268,7 @@ const emit = defineEmits<{
   'object-duplicate': [obj: BoardObjectType]
   'object-straighten': [obj: BoardObjectType]
   'object-detach': [obj: BoardObjectType]
-  'line-drag-start': [
-    event: MouseEvent,
-    obj: BoardObjectType,
-    mode: 'move' | 'start' | 'end' | 'mid'
-  ]
+  'line-drag-start': [event: MouseEvent, obj: BoardObjectType, mode: LineDragMode]
   'canvas-click': [event: MouseEvent]
   'marquee-select': [ids: string[], additive: boolean]
   'graph-resize-end': [id: string, width: number, height: number]
@@ -1058,20 +1060,31 @@ function boundCoordsFor(line: BoardObjectType): {
 } {
   const start = line.start_ref ? objectFootprintById(line.start_ref) : null
   const end = line.end_ref ? objectFootprintById(line.end_ref) : null
-  // A bend wins as the aim point for both ends; otherwise each end aims at the
-  // opposite endpoint (the other object's centre, or the free coordinate).
+  // A bend wins as the aim point for both ends — the extra bend of that end's
+  // half first, then the mid bend; otherwise each end aims at the opposite
+  // endpoint (the other object's centre, or the free coordinate).
   const hasMid = line.mid_x != null && line.mid_y != null
+  const startBend = hasMid && line.start_bend_x != null && line.start_bend_y != null
+  const endBend = hasMid && line.end_bend_x != null && line.end_bend_y != null
   const r: { x?: number; y?: number; x2?: number; y2?: number } = {}
   if (start) {
-    const toX = hasMid ? line.mid_x! : (end?.x ?? line.x2 ?? line.x + 50)
-    const toY = hasMid ? line.mid_y! : (end?.y ?? line.y2 ?? line.y + 50)
+    const toX = startBend
+      ? line.start_bend_x!
+      : hasMid
+        ? line.mid_x!
+        : (end?.x ?? line.x2 ?? line.x + 50)
+    const toY = startBend
+      ? line.start_bend_y!
+      : hasMid
+        ? line.mid_y!
+        : (end?.y ?? line.y2 ?? line.y + 50)
     const p = edgePoint(start, toX, toY)
     r.x = p.x
     r.y = p.y
   }
   if (end) {
-    const toX = hasMid ? line.mid_x! : (start?.x ?? line.x)
-    const toY = hasMid ? line.mid_y! : (start?.y ?? line.y)
+    const toX = endBend ? line.end_bend_x! : hasMid ? line.mid_x! : (start?.x ?? line.x)
+    const toY = endBend ? line.end_bend_y! : hasMid ? line.mid_y! : (start?.y ?? line.y)
     const p = edgePoint(end, toX, toY)
     r.x2 = p.x
     r.y2 = p.y
