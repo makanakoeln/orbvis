@@ -422,6 +422,21 @@ const previewFitZoom = computed(() => {
   return Math.min(1, pane.width / canvasWidth.value, pane.height / canvasHeight.value)
 })
 
+// Objects keep their size relative to the board instead of their pixel size,
+// so they stay where the background expects them when the window size
+// changes. One uniform factor (the smaller of the two stretch axes) so icons
+// never distort; floored so a small window keeps them readable. Not on
+// nagvis_classic (renders 1:1) and not in the settings preview, whose CSS
+// zoom already shrinks objects together with the board.
+const OBJECT_SCALE_MIN = 0.5
+const objectScale = computed(() => {
+  if (isNagvisClassic.value || props.preview) return 1
+  const pane = paneSize.value
+  if (!pane.width || !pane.height || !canvasWidth.value || !canvasHeight.value) return 1
+  const fit = Math.min(pane.width / canvasWidth.value, pane.height / canvasHeight.value)
+  return Math.max(OBJECT_SCALE_MIN, fit)
+})
+
 const canvasStyle = computed(() => {
   const bg = props.config.background_image
   const url = bgImageUrl.value
@@ -665,7 +680,12 @@ function objectWrapperStyle(obj: BoardObjectType) {
   const w = canvasWidth.value || 1
   const h = canvasHeight.value || 1
   // nagvis_classic anchors top-left; default centers on (x, y).
-  const transform = isNagvisClassic.value ? 'none' : 'translate(-50%, -50%)'
+  const scale = objectScale.value
+  const transform = isNagvisClassic.value
+    ? 'none'
+    : scale === 1
+      ? 'translate(-50%, -50%)'
+      : `translate(-50%, -50%) scale(${scale})`
   return {
     left: `${(pos.x / w) * 100}%`,
     top: `${(pos.y / h) * 100}%`,
@@ -778,8 +798,11 @@ function onCanvasPointerMove(event: PointerEvent) {
 
   const rid = _resizeId.value
   if (rid) {
-    const w = Math.max(50, _resizeInitW.value + (event.clientX - _resizeStartX.value))
-    const h = Math.max(30, _resizeInitH.value + (event.clientY - _resizeStartY.value))
+    // Sizes are stored unscaled; divide the pointer delta by the object scale
+    // so the handle stays under the cursor on a board that scales objects.
+    const k = objectScale.value
+    const w = Math.max(50, _resizeInitW.value + (event.clientX - _resizeStartX.value) / k)
+    const h = Math.max(30, _resizeInitH.value + (event.clientY - _resizeStartY.value) / k)
     localResizeDimensions[rid] = { width: Math.round(w), height: Math.round(h) }
     return
   }
@@ -993,7 +1016,7 @@ function objectFootprintById(id: string): Footprint | null {
   if (m) return { x: pos.x + m.offX, y: pos.y + m.offY, halfX: m.halfX, halfY: m.halfY }
   const o = props.config.objects.find((obj) => obj.id === id)
   if (!o) return null
-  const size = objectRenderSize(o)
+  const size = objectRenderSize(o) * objectScale.value
   const { sx, sy } = canvasScale.value
   return { x: pos.x, y: pos.y, halfX: size / 2 / sx, halfY: size / 2 / sy }
 }

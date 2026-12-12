@@ -279,3 +279,60 @@ describe('BoardCanvas – wheel zoom', () => {
     expect(canvas.attributes('style') ?? '').not.toContain('zoom')
   })
 })
+
+// Objects scale with the board: the object wrapper gets one uniform scale
+// factor from the pane vs. the native canvas size (1000 × 800 here).
+describe('BoardCanvas – object scaling', () => {
+  const stubs = { HoverMenu: true, ContextMenu: true, BoardObject: true, BoardLine: true }
+  let pinia: ReturnType<typeof createPinia>
+
+  beforeEach(() => {
+    pinia = createPinia()
+    setActivePinia(pinia)
+  })
+
+  async function wrapperStyle(pane: [number, number], extra: Partial<BoardConfig> = {}) {
+    const host = document.createElement('div')
+    host.style.overflow = 'auto'
+    Object.defineProperty(host, 'clientWidth', { value: pane[0] })
+    Object.defineProperty(host, 'clientHeight', { value: pane[1] })
+    document.body.appendChild(host)
+    const wrapper = mount(BoardCanvas, {
+      props: {
+        ...baseProps,
+        config: {
+          ...sampleConfig,
+          canvas_width: 1000,
+          canvas_height: 800,
+          ...extra
+        }
+      },
+      global: { plugins: [pinia], stubs },
+      attachTo: host
+    })
+    await wrapper.vm.$nextTick()
+    const style = wrapper.find('[data-object-id="1"]').attributes('style') ?? ''
+    wrapper.unmount()
+    host.remove()
+    return style
+  }
+
+  it('scales by the smaller stretch axis so objects never distort', async () => {
+    expect(await wrapperStyle([500, 600])).toContain('translate(-50%, -50%) scale(0.5)')
+    expect(await wrapperStyle([2000, 2400])).toContain('scale(2)')
+  })
+
+  it('never shrinks objects below half their size', async () => {
+    expect(await wrapperStyle([200, 160])).toContain('scale(0.5)')
+  })
+
+  it('keeps the pixel size when the window matches the board', async () => {
+    expect(await wrapperStyle([1000, 800])).not.toContain('scale(')
+  })
+
+  it('does not scale on nagvis_classic boards', async () => {
+    expect(await wrapperStyle([500, 400], { render_mode: 'nagvis_classic' })).not.toContain(
+      'scale('
+    )
+  })
+})

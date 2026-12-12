@@ -4,6 +4,12 @@ All notable changes to OrbVis are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Objects on a board now scale with the board when the window size changes, instead of keeping their pixel size: icons, labels, textboxes and graphs stay in proportion to the background. One uniform factor keeps them undistorted, and they never shrink below half their size. OrbVis rendering style only; NagVis-classic boards keep rendering 1:1
+
 ## [0.7.0] - 2026-12-02
 
 Feature release on top of 0.6.0: Checkmk labels and object captions in
